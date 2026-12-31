@@ -1,0 +1,392 @@
+/// Quake / Quake II / Half-Life 1 PAK (`"PACK"`) zero-allocation parser, iterator,
+/// lookup, and round-trip writer.
+namespace vpk_wad
+
+/// Little-endian magic `"PACK"` (`0x4B434150`).
+pub const PAK_MAGIC: u32 = 0x4B43_4150u32
+/// Fixed Quake PAK header size in bytes.
+pub const PAK_HEADER_SIZE: u64 = 12u64
+/// Fixed Quake PAK directory entry size in bytes (`name[56] + offset u32 + size u32`).
+pub const PAK_DIR_ENTRY_SIZE: u64 = 64u64
+/// Maximum filename field width inside a PAK directory entry in bytes.
+pub const PAK_MAX_NAME_LEN: u64 = 56u64
+
+/// Parsed 12-byte Quake PAK header.
+@derive(Copy, Eq, Show)
+pub struct PakHeader {
+    /// Byte offset of the 64-byte-per-entry directory table.
+    pub dir_offset: u32
+    /// Total byte length of the directory table (always a multiple of 64).
+    pub dir_size: u32
+}
+
+/// Returns the number of file entries declared in the header (`dir_size / 64`).
+@inline(always)
+pub fn PakHeader.num_entries(h: PakHeader) -> u64 {
+    h.dir_size.to_u64() / PAK_DIR_ENTRY_SIZE
+}
+
+/// Parsed 64-byte Quake PAK file entry (zero-copy handle, 24 bytes `Copy`).
+@derive(Copy, Eq, Show)
+pub struct PakEntry {
+    /// Zero-based index in the PAK directory.
+    pub index: u32
+    /// Byte offset of the entry's payload inside the PAK buffer.
+    pub offset: u32
+    /// Byte length of the entry's payload.
+    pub size: u32
+    /// Byte offset of the 56-byte NUL-padded name field inside the PAK buffer.
+    pub name_offset: u64
+    /// Trimmed byte length of the entry path before the first NUL (`0..=56`).
+    pub name_len: u8
+}
+
+/// Returns the entry's path bytes zero-copy from `archive`.
+@inline(always)
+pub fn PakEntry.name_bytes(e: PakEntry, archive: [u8]) -> [u8] {
+    let start: u64 = e.name_offset
+    let end: u64 = start + e.name_len.to_u64()
+    if end <= archive.len() {
+        archive[start..end]
+    } else {
+        archive[0u64..0u64]
+    }
+}
+
+/// Copies the entry's path bytes into `dst`, returning bytes written (zero-alloc).
+pub fn PakEntry.write_name_into(e: PakEntry, archive: [u8], mut dst: [u8]) -> u64 fails { ArchiveError } {
+    let nb: [u8] = e.name_bytes(archive)
+    copy_into_slice(mut dst, 0u64, nb)?
+    nb.len()
+}
+
+/// Returns the entry path as an owned UTF-8 `str`.
+pub fn PakEntry.name_str(e: PakEntry, archive: [u8]) -> str fails { ArchiveError } {
+    let nb: [u8] = e.name_bytes(archive)
+    std.text.from_utf8_slice(nb) catch {
+        std.Malformed { .. } => fail .InvalidUtf8,
+    }
+}
+
+/// Case-insensitive ASCII comparison of the entry path against `query` (zero-alloc).
+pub fn PakEntry.name_matches_ignore_case(e: PakEntry, archive: [u8], query: str) -> bool {
+    let nb: [u8] = e.name_bytes(archive)
+    if nb.len() != query.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    let n: u64 = nb.len()
+    while i < n {
+        if ascii_lower(nb[i]) != ascii_lower(query.byte(i)) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Exact byte comparison of the entry path against `query` (zero-alloc).
+pub fn PakEntry.name_matches_exact(e: PakEntry, archive: [u8], query: str) -> bool {
+    let nb: [u8] = e.name_bytes(archive)
+    if nb.len() != query.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    let n: u64 = nb.len()
+    while i < n {
+        if nb[i] != query.byte(i) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Returns a zero-copy byte slice of the entry's payload inside `archive`.
+pub fn PakEntry.data_slice(e: PakEntry, archive: [u8]) -> [u8] fails { ArchiveError } {
+    let sz: u64 = e.size.to_u64()
+    if sz == 0u64 {
+        return archive[0u64..0u64]
+    }
+    let start: u64 = e.offset.to_u64()
+    let end: u64 = check_range(start, sz, archive.len())?
+    archive[start..end]
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Alloc Iterator (`PakEntryIter`)
+// ---------------------------------------------------------------------------
+
+/// Zero-allocation iterator yielding every `PakEntry` in directory order.
+@derive(Copy, Eq, Show)
+pub struct PakEntryIter {
+    priv dir_offset: u64
+    priv next_idx: u64
+    priv count: u64
+    priv max_entry_bytes: u64
+}
+
+/// Parses and validates a single 64-byte Quake PAK directory record at `index`.
+priv fn parse_pak_entry_at(
+    archive: [u8],
+    dir_offset: u64,
+    index: u64,
+    max_entry_bytes: u64,
+) -> PakEntry fails { ArchiveError } {
+    let entry_off: u64 = checked_add_u64(dir_offset, checked_mul_u64(index, PAK_DIR_ENTRY_SIZE)?)?
+    let entry_end: u64 = checked_add_u64(entry_off, PAK_DIR_ENTRY_SIZE)?
+    if entry_end > archive.len() {
+        fail .Truncated { needed: entry_end, available: archive.len() }
+    }
+    let nul_pos: u64 = std.bytes.find_byte(archive, entry_off, entry_off + PAK_MAX_NAME_LEN, 0u8)
+    let name_len_u64: u64 = nul_pos - entry_off
+    let name_slice: [u8] = archive[entry_off..nul_pos]
+    std.bytes.validate_utf8(name_slice) catch {
+        std.Malformed { .. } => fail .InvalidUtf8,
+    }
+    if is_unsafe_path_bytes(name_slice) {
+        fail .UnsafePath
+    }
+
+    let offset: u32 = std.bytes.load_u32_le(archive, entry_off + PAK_MAX_NAME_LEN)
+    let size: u32 = std.bytes.load_u32_le(archive, entry_off + PAK_MAX_NAME_LEN + 4u64)
+    let sz64: u64 = size.to_u64()
+    if sz64 > max_entry_bytes {
+        fail .LimitExceeded { limit: max_entry_bytes, actual: sz64 }
+    }
+    if sz64 > 0u64 {
+        let _ = check_range(offset.to_u64(), sz64, archive.len())?
+    }
+    PakEntry {
+        index: index.to_u32(),
+        offset,
+        size,
+        name_offset: entry_off,
+        name_len: name_len_u64.to_u8(),
+    }
+}
+
+/// Advances the iterator and returns the next `PakEntry` (zero heap allocations).
+pub fn PakEntryIter.next(mut it: PakEntryIter, archive: [u8]) -> Option<PakEntry> fails { ArchiveError } {
+    if it.next_idx >= it.count {
+        return .None
+    }
+    let entry: PakEntry = parse_pak_entry_at(archive, it.dir_offset, it.next_idx, it.max_entry_bytes)?
+    it.next_idx += 1u64
+    .Some(entry)
+}
+
+/// Returns the number of entries not yet yielded.
+@inline(always)
+pub fn PakEntryIter.remaining(it: PakEntryIter) -> u64 {
+    if it.next_idx >= it.count { 0u64 } else { it.count - it.next_idx }
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Alloc View (`PakView`)
+// ---------------------------------------------------------------------------
+
+/// Validated zero-allocation view over a Quake `PACK` archive buffer.
+@derive(Copy, Eq, Show)
+pub struct PakView {
+    /// Parsed 12-byte PAK header.
+    pub header: PakHeader
+    priv max_entry_bytes: u64
+}
+
+/// Parses and validates a Quake PAK header and directory bounds with default limits.
+pub fn PakView.parse(data: [u8]) -> PakView fails { ArchiveError } {
+    PakView.parse_with_limits(data, ArchiveLimits.default())?
+}
+
+/// Parses and validates a Quake PAK header and directory bounds under `limits`.
+pub fn PakView.parse_with_limits(data: [u8], limits: ArchiveLimits) -> PakView fails { ArchiveError } {
+    if data.len() > limits.max_input_bytes {
+        fail .LimitExceeded { limit: limits.max_input_bytes, actual: data.len() }
+    }
+    if data.len() < PAK_HEADER_SIZE {
+        fail .Truncated { needed: PAK_HEADER_SIZE, available: data.len() }
+    }
+    let magic: u32 = std.bytes.load_u32_le(data, 0u64)
+    if magic != PAK_MAGIC {
+        fail .InvalidMagic { expected: PAK_MAGIC, actual: magic }
+    }
+    let dir_offset: u32 = std.bytes.load_u32_le(data, 4u64)
+    let dir_size: u32 = std.bytes.load_u32_le(data, 8u64)
+
+    let ds64: u64 = dir_size.to_u64()
+    if ds64 % PAK_DIR_ENTRY_SIZE != 0u64 {
+        fail .InvalidSectionSize { section: SECTION_DIRECTORY, size: ds64 }
+    }
+    let count: u64 = ds64 / PAK_DIR_ENTRY_SIZE
+    if count > limits.max_entries {
+        fail .LimitExceeded { limit: limits.max_entries, actual: count }
+    }
+    let doff: u64 = dir_offset.to_u64()
+    if count > 0u64 && doff < PAK_HEADER_SIZE {
+        fail .MalformedHeader
+    }
+    let dir_end: u64 = checked_add_u64(doff, ds64)?
+    if dir_end > data.len() {
+        fail .Truncated { needed: dir_end, available: data.len() }
+    }
+
+    PakView {
+        header: PakHeader { dir_offset, dir_size },
+        max_entry_bytes: limits.max_entry_bytes,
+    }
+}
+
+/// Returns the total entry count in the PAK archive.
+@inline(always)
+pub fn PakView.len(v: PakView) -> u64 {
+    v.header.num_entries()
+}
+
+/// Returns `true` if the PAK archive contains zero entries.
+@inline(always)
+pub fn PakView.is_empty(v: PakView) -> bool {
+    v.header.dir_size == 0u32
+}
+
+/// Returns a zero-allocation `PakEntryIter` over all entries.
+@inline(always)
+pub fn PakView.entries(v: PakView) -> PakEntryIter {
+    PakEntryIter {
+        dir_offset: v.header.dir_offset.to_u64(),
+        next_idx: 0u64,
+        count: v.header.num_entries(),
+        max_entry_bytes: v.max_entry_bytes,
+    }
+}
+
+/// Random-access lookup by directory index (`0..len`, zero-alloc).
+pub fn PakView.get_at(v: PakView, data: [u8], index: u64) -> Option<PakEntry> fails { ArchiveError } {
+    if index >= v.header.num_entries() {
+        return .None
+    }
+    .Some(parse_pak_entry_at(data, v.header.dir_offset.to_u64(), index, v.max_entry_bytes)?)
+}
+
+/// Case-insensitive ASCII lookup for `path` (Quake convention, zero-alloc).
+pub fn PakView.find(v: PakView, data: [u8], path: str) -> Option<PakEntry> fails { ArchiveError } {
+    let count: u64 = v.header.num_entries()
+    let dir_off: u64 = v.header.dir_offset.to_u64()
+    let i: u64 = 0u64
+    while i < count {
+        let entry: PakEntry = parse_pak_entry_at(data, dir_off, i, v.max_entry_bytes)?
+        if entry.name_matches_ignore_case(data, path) {
+            return .Some(entry)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Exact case-sensitive lookup for `path` (zero-alloc).
+pub fn PakView.find_exact(v: PakView, data: [u8], path: str) -> Option<PakEntry> fails { ArchiveError } {
+    let count: u64 = v.header.num_entries()
+    let dir_off: u64 = v.header.dir_offset.to_u64()
+    let i: u64 = 0u64
+    while i < count {
+        let entry: PakEntry = parse_pak_entry_at(data, dir_off, i, v.max_entry_bytes)?
+        if entry.name_matches_exact(data, path) {
+            return .Some(entry)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+// ---------------------------------------------------------------------------
+// Canonical Quake PAK Writer (`PakWriter`)
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+priv struct PakPendingEntry {
+    name: [u8; 56]
+    offset: u32
+    size: u32
+}
+
+/// Canonical Quake `PACK` archive writer.
+pub struct PakWriter {
+    priv payload: std.bytes.Bytes
+    priv entries: Vec<PakPendingEntry>
+}
+
+/// Creates a new `PakWriter`.
+pub fn PakWriter.new() -> PakWriter {
+    let payload: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64)
+    payload.push_u32_le(PAK_MAGIC)
+    payload.push_u32_le(PAK_HEADER_SIZE.to_u32())
+    payload.push_u32_le(0u32)
+    PakWriter { payload, entries: Vec.new() }
+}
+
+/// Validates and packs a `1..=56` byte safe path into a NUL-padded `[u8; 56]`.
+priv fn pack_pak_name(path: str) -> [u8; 56] fails { ArchiveError } {
+    let n: u64 = path.len()
+    if n == 0u64 || n > PAK_MAX_NAME_LEN {
+        fail .InvalidWriterInput
+    }
+    let raw: Vec<u8> = std.bytes.of_str(path)
+    if is_unsafe_path_bytes(raw.view_of()) {
+        fail .UnsafePath
+    }
+    let out: [u8; 56] = [0u8; 56]
+    let i: u64 = 0u64
+    while i < n {
+        out[i] = raw[i]
+        i += 1u64
+    }
+    out
+}
+
+/// Appends a file entry with `path` (1..=56 safe UTF-8 bytes) and payload `data`.
+pub fn PakWriter.add_file(mut w: PakWriter, path: str, data: [u8]) fails { ArchiveError } {
+    let packed: [u8; 56] = pack_pak_name(path)?
+    let pos: u64 = w.payload.len()
+    let end: u64 = checked_add_u64(pos, data.len())?
+    if end > std.u32.MAX.to_u64() {
+        fail .IntegerOverflow
+    }
+    w.payload.push_bytes(data)
+    w.entries.push(PakPendingEntry {
+        name: packed,
+        offset: pos.to_u32(),
+        size: data.len().to_u32(),
+    })
+}
+
+/// Returns the number of files staged so far.
+@inline(always)
+pub fn PakWriter.len(w: PakWriter) -> u64 {
+    w.entries.len()
+}
+
+/// Finalizes the PAK container (patches 12-byte header + appends 64-byte directory table).
+pub fn PakWriter.finish(move w: PakWriter) -> Vec<u8> fails { ArchiveError } {
+    let dir_off: u64 = w.payload.len()
+    let n_entries: u64 = w.entries.len()
+    let dir_bytes: u64 = checked_mul_u64(n_entries, PAK_DIR_ENTRY_SIZE)?
+    if dir_off > std.u32.MAX.to_u64() || dir_bytes > std.u32.MAX.to_u64() {
+        fail .IntegerOverflow
+    }
+
+    let i: u64 = 0u64
+    while i < n_entries {
+        let entry: PakPendingEntry = w.entries[i]
+        w.payload.push_bytes(entry.name)
+        w.payload.push_u32_le(entry.offset)
+        w.payload.push_u32_le(entry.size)
+        i += 1u64
+    }
+
+    let out: Vec<u8> = std.bytes.Bytes.into_vec(move w.payload)
+    let hdr_slice: [u8] = out.items.slice_u8_mut(0u64, PAK_HEADER_SIZE)
+    std.bytes.store_u32_le_slice(mut hdr_slice, 0u64, PAK_MAGIC)
+    std.bytes.store_u32_le_slice(mut hdr_slice, 4u64, dir_off.to_u32())
+    std.bytes.store_u32_le_slice(mut hdr_slice, 8u64, dir_bytes.to_u32())
+    out
+}

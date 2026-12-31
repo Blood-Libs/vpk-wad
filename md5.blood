@@ -1,0 +1,208 @@
+/// Pure-Blood RFC 1321 MD5 digest strictly for Valve VPK v2 archive integrity sections
+/// (`ArchiveMd5Entry` chunk digests and `OtherMd5` 48-byte footer checksums).
+/// MD5 is NOT cryptographically secure; do not use for security or password hashing.
+namespace vpk_wad
+
+/// RFC 1321 per-round sine constants `floor(2^32 * abs(sin(i + 1)))`.
+priv const MD5_K: [u32; 64] = [
+    0xd76a_a478u32, 0xe8c7_b756u32, 0x2420_70dbu32, 0xc1bd_ceeeu32,
+    0xf57c_0fafu32, 0x4787_c62au32, 0xa830_4613u32, 0xfd46_9501u32,
+    0x6980_98d8u32, 0x8b44_f7afu32, 0xffff_5bb1u32, 0x895c_d7beu32,
+    0x6b90_1122u32, 0xfd98_7193u32, 0xa679_438eu32, 0x49b4_0821u32,
+    0xf61e_2562u32, 0xc040_b340u32, 0x265e_5a51u32, 0xe9b6_c7aau32,
+    0xd62f_105du32, 0x0244_1453u32, 0xd8a1_e681u32, 0xe7d3_fbc8u32,
+    0x21e1_cde6u32, 0xc337_07d6u32, 0xf4d5_0d87u32, 0x455a_14edu32,
+    0xa9e3_e905u32, 0xfcef_a3f8u32, 0x676f_02d9u32, 0x8d2a_4c8au32,
+    0xfffa_3942u32, 0x8771_f681u32, 0x6d9d_6122u32, 0xfde5_380cu32,
+    0xa4be_ea44u32, 0x4bde_cfa9u32, 0xf6bb_4b60u32, 0xbebf_bc70u32,
+    0x289b_7ec6u32, 0xeaa1_27fau32, 0xd4ef_3085u32, 0x0488_1d05u32,
+    0xd9d4_d039u32, 0xe6db_99e5u32, 0x1fa2_7cf8u32, 0xc4ac_5665u32,
+    0xf429_2244u32, 0x432a_ff97u32, 0xab94_23a7u32, 0xfc93_a039u32,
+    0x655b_59c3u32, 0x8f0c_cc92u32, 0xffef_f47du32, 0x8584_5dd1u32,
+    0x6fa8_7e4fu32, 0xfe2c_e6e0u32, 0xa301_4314u32, 0x4e08_11a1u32,
+    0xf753_7e82u32, 0xbd3a_f235u32, 0x2ad7_d2bbu32, 0xeb86_d391u32,
+]
+
+/// RFC 1321 per-round left-rotation shift amounts.
+priv const MD5_S: [u32; 64] = [
+    7u32, 12u32, 17u32, 22u32, 7u32, 12u32, 17u32, 22u32,
+    7u32, 12u32, 17u32, 22u32, 7u32, 12u32, 17u32, 22u32,
+    5u32,  9u32, 14u32, 20u32, 5u32,  9u32, 14u32, 20u32,
+    5u32,  9u32, 14u32, 20u32, 5u32,  9u32, 14u32, 20u32,
+    4u32, 11u32, 16u32, 23u32, 4u32, 11u32, 16u32, 23u32,
+    4u32, 11u32, 16u32, 23u32, 4u32, 11u32, 16u32, 23u32,
+    6u32, 10u32, 15u32, 21u32, 6u32, 10u32, 15u32, 21u32,
+    6u32, 10u32, 15u32, 21u32, 6u32, 10u32, 15u32, 21u32,
+]
+
+/// Streaming RFC 1321 MD5 hasher for VPK v2 archive checksums.
+pub struct Md5 {
+    priv state: [u32; 4]
+    priv buf: [u8; 64]
+    priv buf_len: u64
+    priv total_len: u64
+}
+
+/// Creates a fresh MD5 hasher initialized with the RFC 1321 IV.
+pub fn Md5.new() -> Md5 {
+    Md5 {
+        state: [0x6745_2301u32, 0xefcd_ab89u32, 0x98ba_dcfeu32, 0x1032_5476u32],
+        buf: [0u8; 64],
+        buf_len: 0u64,
+        total_len: 0u64,
+    }
+}
+
+/// Compresses a single 64-byte block at `block[off .. off + 64]` into `state`.
+@overflow(wrap)
+priv fn md5_compress(mut state: [u32; 4], block: [u8], off: u64)
+    requires off <= block.len() && 64u64 <= block.len() - off
+{
+    let m: [u32; 16] = [
+        std.bytes.load_u32_le(block, off),
+        std.bytes.load_u32_le(block, off + 4u64),
+        std.bytes.load_u32_le(block, off + 8u64),
+        std.bytes.load_u32_le(block, off + 12u64),
+        std.bytes.load_u32_le(block, off + 16u64),
+        std.bytes.load_u32_le(block, off + 20u64),
+        std.bytes.load_u32_le(block, off + 24u64),
+        std.bytes.load_u32_le(block, off + 28u64),
+        std.bytes.load_u32_le(block, off + 32u64),
+        std.bytes.load_u32_le(block, off + 36u64),
+        std.bytes.load_u32_le(block, off + 40u64),
+        std.bytes.load_u32_le(block, off + 44u64),
+        std.bytes.load_u32_le(block, off + 48u64),
+        std.bytes.load_u32_le(block, off + 52u64),
+        std.bytes.load_u32_le(block, off + 56u64),
+        std.bytes.load_u32_le(block, off + 60u64),
+    ]
+
+    let a: u32 = state[0u64]
+    let b: u32 = state[1u64]
+    let c: u32 = state[2u64]
+    let d: u32 = state[3u64]
+
+    let i: u64 = 0u64
+    while i < 64u64 {
+        let f: u32 = 0u32
+        let g: u64 = 0u64
+        if i < 16u64 {
+            f = (b & c) | ((b ^ 0xffff_ffffu32) & d)
+            g = i
+        } else if i < 32u64 {
+            f = (d & b) | ((d ^ 0xffff_ffffu32) & c)
+            g = (5u64 * i + 1u64) & 15u64
+        } else if i < 48u64 {
+            f = b ^ c ^ d
+            g = (3u64 * i + 5u64) & 15u64
+        } else {
+            f = c ^ (b | (d ^ 0xffff_ffffu32))
+            g = (7u64 * i) & 15u64
+        }
+        let tmp: u32 = d
+        d = c
+        c = b
+        let x: u32 = a + f + MD5_K[i] + m[g]
+        b = b + x.rotate_left(MD5_S[i])
+        a = tmp
+        i += 1u64
+    }
+
+    state[0u64] = state[0u64] + a
+    state[1u64] = state[1u64] + b
+    state[2u64] = state[2u64] + c
+    state[3u64] = state[3u64] + d
+}
+
+/// Feeds `data` into the MD5 hasher.
+@overflow(wrap)
+pub fn Md5.update(mut h: Md5, data: [u8]) {
+    let n: u64 = data.len()
+    h.total_len += n
+    let pos: u64 = 0u64
+
+    if h.buf_len > 0u64 {
+        let need: u64 = 64u64 - h.buf_len
+        let take: u64 = if n < need { n } else { need }
+        let k: u64 = 0u64
+        while k < take {
+            h.buf[h.buf_len + k] = data[k]
+            k += 1u64
+        }
+        h.buf_len += take
+        pos = take
+        if h.buf_len == 64u64 {
+            md5_compress(mut h.state, h.buf, 0u64)
+            h.buf_len = 0u64
+        }
+    }
+
+    while pos + 64u64 <= n {
+        md5_compress(mut h.state, data, pos)
+        pos += 64u64
+    }
+
+    while pos < n {
+        h.buf[h.buf_len] = data[pos]
+        h.buf_len += 1u64
+        pos += 1u64
+    }
+}
+
+/// Finalizes the MD5 digest and returns the 16-byte little-endian output.
+@overflow(wrap)
+pub fn Md5.finalize(mut h: Md5) -> [u8; 16] {
+    let bit_len: u64 = h.total_len << 3u64
+    let pad: [u8; 72] = [0u8; 72]
+    pad[0u64] = 0x80u8
+    let pad_len: u64 = if h.buf_len < 56u64 {
+        56u64 - h.buf_len
+    } else {
+        120u64 - h.buf_len
+    }
+    h.update(pad[0u64..pad_len])
+
+    let len_bytes: [u8; 8] = [
+        (bit_len & 0xffu64).to_u8(),
+        ((bit_len >> 8u64) & 0xffu64).to_u8(),
+        ((bit_len >> 16u64) & 0xffu64).to_u8(),
+        ((bit_len >> 24u64) & 0xffu64).to_u8(),
+        ((bit_len >> 32u64) & 0xffu64).to_u8(),
+        ((bit_len >> 40u64) & 0xffu64).to_u8(),
+        ((bit_len >> 48u64) & 0xffu64).to_u8(),
+        ((bit_len >> 56u64) & 0xffu64).to_u8(),
+    ]
+    h.update(len_bytes)
+
+    let out: [u8; 16] = [0u8; 16]
+    let w: u64 = 0u64
+    while w < 4u64 {
+        let v: u32 = h.state[w]
+        let base: u64 = w * 4u64
+        out[base] = (v & 0xffu32).to_u8()
+        out[base + 1u64] = ((v >> 8u32) & 0xffu32).to_u8()
+        out[base + 2u64] = ((v >> 16u32) & 0xffu32).to_u8()
+        out[base + 3u64] = ((v >> 24u32) & 0xffu32).to_u8()
+        w += 1u64
+    }
+    out
+}
+
+/// Computes the 16-byte RFC 1321 MD5 digest of `data` in one shot.
+pub fn md5(data: [u8]) -> [u8; 16] {
+    let h: Md5 = Md5.new()
+    h.update(data)
+    h.finalize()
+}
+
+/// Compares two 16-byte MD5 digests for equality.
+pub fn md5_eq(a: [u8; 16], b: [u8; 16]) -> bool {
+    let i: u64 = 0u64
+    while i < 16u64 {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}

@@ -1,0 +1,494 @@
+/// Zero-allocation `@budget(max_heap_allocs: 0)` proofs for `VpkEntryIter`, `WadLumpIter`,
+/// and `PakEntryIter`, plus `std.Tape` property tests and zero-trap fuzzing across VPK, WAD,
+/// and PAK containers.
+namespace vpk_wad
+
+// ---------------------------------------------------------------------------
+// 1. @budget(max_heap_allocs: 0) Proofs
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+@overflow(wrap)
+priv fn zero_alloc_walk_vpk(data: [u8]) -> u64 fails { ArchiveError } {
+    let view: VpkView = VpkView.parse(data)?
+    let it: VpkEntryIter = view.entries()
+    let path_buf: [u8; 256] = [0u8; 256]
+    let out_buf: [u8; 256] = [0u8; 256]
+    let h: u64 = 0xcbf2_9ce4_8422_2325u64
+    let count: u64 = 0u64
+
+    loop {
+        let .Some(e) = it.next(data)? else { break }
+        let plen: u64 = e.write_path_into(data, mut path_buf)?
+        let i: u64 = 0u64
+        while i < plen {
+            h = (h ^ path_buf[i].to_u64()) * 0x0100_0000_01b3u64
+            i += 1u64
+        }
+        e.verify_crc32_embedded(data)?
+        let n: u64 = e.read_embedded_into(data, true, mut out_buf)?
+        let j: u64 = 0u64
+        while j < n {
+            h = (h ^ out_buf[j].to_u64()) * 0x0100_0000_01b3u64
+            j += 1u64
+        }
+        count += 1u64
+    }
+
+    let am_it: VpkArchiveMd5Iter = view.archive_md5_entries()
+    loop {
+        let .Some(am) = am_it.next(data)? else { break }
+        h = (h ^ am.archive_index.to_u64() ^ am.count.to_u64()) * 0x0100_0000_01b3u64
+    }
+    if view.other_md5(data)? is .Some(om) {
+        h = (h ^ om.tree_checksum[0u64].to_u64()) * 0x0100_0000_01b3u64
+    }
+    if view.signature_section(data)? is .Some(sig) {
+        let pk: [u8] = sig.public_key_slice(data)
+        h = (h ^ pk.len()) * 0x0100_0000_01b3u64
+    }
+    h ^ count
+}
+
+@budget(max_heap_allocs: 0)
+@overflow(wrap)
+priv fn zero_alloc_walk_wad(data: [u8]) -> u64 fails { ArchiveError } {
+    let view: WadView = WadView.parse(data)?
+    let it: WadLumpIter = view.lumps()
+    let name_buf: [u8; 16] = [0u8; 16]
+    let h: u64 = 0xcbf2_9ce4_8422_2325u64
+    let count: u64 = 0u64
+
+    loop {
+        let .Some(l) = it.next(data)? else { break }
+        let nlen: u64 = l.write_name_into(data, mut name_buf)?
+        let i: u64 = 0u64
+        while i < nlen {
+            h = (h ^ name_buf[i].to_u64()) * 0x0100_0000_01b3u64
+            i += 1u64
+        }
+        let body: [u8] = l.data_slice(data)?
+        let j: u64 = 0u64
+        while j < body.len() {
+            h = (h ^ body[j].to_u64()) * 0x0100_0000_01b3u64
+            j += 1u64
+        }
+        count += 1u64
+    }
+    if view.find(data, "playpal")? is .Some(found) {
+        h = (h ^ found.size.to_u64()) * 0x0100_0000_01b3u64
+    }
+    h ^ count
+}
+
+@budget(max_heap_allocs: 0)
+@overflow(wrap)
+priv fn zero_alloc_walk_pak(data: [u8]) -> u64 fails { ArchiveError } {
+    let view: PakView = PakView.parse(data)?
+    let it: PakEntryIter = view.entries()
+    let name_buf: [u8; 64] = [0u8; 64]
+    let h: u64 = 0xcbf2_9ce4_8422_2325u64
+    let count: u64 = 0u64
+
+    loop {
+        let .Some(e) = it.next(data)? else { break }
+        let nlen: u64 = e.write_name_into(data, mut name_buf)?
+        let i: u64 = 0u64
+        while i < nlen {
+            h = (h ^ name_buf[i].to_u64()) * 0x0100_0000_01b3u64
+            i += 1u64
+        }
+        let body: [u8] = e.data_slice(data)?
+        let j: u64 = 0u64
+        while j < body.len() {
+            h = (h ^ body[j].to_u64()) * 0x0100_0000_01b3u64
+            j += 1u64
+        }
+        count += 1u64
+    }
+    if view.find(data, "maps/e1m1.bsp")? is .Some(found) {
+        h = (h ^ found.size.to_u64()) * 0x0100_0000_01b3u64
+    }
+    h ^ count
+}
+
+test "budget_zero_alloc_vpk_entry_iter_and_crc_verification" {
+    let w: VpkWriter = VpkWriter.v2()
+    w.add_file_with_preload("materials/wood/plank.vmt", std.bytes.of_str("preloaded+embedded material body").view_of(), 10u16)?
+    w.add_file("scripts/game.lua", std.bytes.of_str("return { ok = true }\n").view_of())?
+    w.add_file_with_preload("cfg/autoexec.cfg", std.bytes.of_str("fps_max 300").view_of(), 64u16)?
+    w.add_file("LICENSE", std.bytes.of_str("MIT").view_of())?
+    w.add_archive_md5(VpkArchiveMd5Entry {
+        archive_index: 0u32,
+        starting_offset: 0u32,
+        count: 16u32,
+        md5: md5(std.bytes.of_str("chunk").view_of()),
+    })?
+    w.set_signature(std.bytes.of_str("PUBKEY").view_of(), std.bytes.of_str("SIGDATA").view_of())?
+    let raw: Vec<u8> = w.finish()?
+
+    let h: u64 = zero_alloc_walk_vpk(raw.view_of())?
+    assert h != 0u64
+}
+
+test "budget_zero_alloc_wad_lump_iter_and_lookup" {
+    let w: WadWriter = WadWriter.iwad()
+    w.add_lump("PLAYPAL", std.bytes.of_str("PALETTE_BYTES").view_of())?
+    w.add_marker("E1M1")?
+    w.add_lump("THINGS", std.bytes.of_str("PLAYER1_START").view_of())?
+    w.add_lump("LINEDEFS", std.bytes.of_str("WALL_SEGMENTS").view_of())?
+    let raw: Vec<u8> = w.finish()?
+
+    let h: u64 = zero_alloc_walk_wad(raw.view_of())?
+    assert h != 0u64
+}
+
+test "budget_zero_alloc_pak_entry_iter_and_lookup" {
+    let w: PakWriter = PakWriter.new()
+    w.add_file("progs.dat", std.bytes.of_str("QUAKEC_VM").view_of())?
+    w.add_file("maps/e1m1.bsp", std.bytes.of_str("SLIPGATE_COMPLEX").view_of())?
+    w.add_file("gfx/palette.lmp", std.bytes.of_str("PAL256").view_of())?
+    let raw: Vec<u8> = w.finish()?
+
+    let h: u64 = zero_alloc_walk_pak(raw.view_of())?
+    assert h != 0u64
+}
+
+// ---------------------------------------------------------------------------
+// 2. std.Tape Property Tests
+// ---------------------------------------------------------------------------
+
+priv fn tape_bytes(mut t: std.Tape, len: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity_u8(len)
+    let i: u64 = 0u64
+    while i < len {
+        out.push(t.pick(256u64).to_u8())
+        i += 1u64
+    }
+    out
+}
+
+priv fn tape_vpk_path(mut t: std.Tape, idx: u64) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(48u64)
+    let depth: u64 = t.pick(3u64)
+    let d: u64 = 0u64
+    while d < depth {
+        b.push_str("d")
+        b.push_u64(t.pick(4u64))
+        b.push_byte(47u8)
+        d += 1u64
+    }
+    b.push_str("f")
+    b.push_u64(idx)
+    let ext_pick: u64 = t.pick(4u64)
+    if ext_pick == 1u64 {
+        b.push_str(".vmt")
+    } else if ext_pick == 2u64 {
+        b.push_str(".lua")
+    } else if ext_pick == 3u64 {
+        b.push_str(".bin")
+    }
+    b.to_str() ?? "fallback.bin"
+}
+
+priv fn tape_wad_name(mut t: std.Tape, idx: u64) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(8u64)
+    b.push_byte((65u64 + t.pick(26u64)).to_u8())
+    b.push_byte((65u64 + t.pick(26u64)).to_u8())
+    b.push_u64(idx)
+    b.to_str() ?? "LUMP0"
+}
+
+test "prop_crc32_split_invariance" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    for _ in 0u64..16u64 {
+        let len: u64 = t.pick(256u64)
+        let data: Vec<u8> = tape_bytes(mut t, len)
+        let split: u64 = if len == 0u64 { 0u64 } else { t.pick(len + 1u64) }
+        let full: u32 = crc32_ieee(data.view_of())
+        let two: u32 = crc32_ieee_two(data.view_of()[0u64..split], data.view_of()[split..len])
+        assert two == full
+    }
+}
+
+test "prop_md5_streaming_chunk_invariance" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    for _ in 0u64..16u64 {
+        let len: u64 = t.pick(320u64)
+        let data: Vec<u8> = tape_bytes(mut t, len)
+        let expected: [u8; 16] = md5(data.view_of())
+
+        let h: Md5 = Md5.new()
+        let pos: u64 = 0u64
+        while pos < len {
+            let step: u64 = 1u64 + t.pick(80u64)
+            let end: u64 = if pos + step > len { len } else { pos + step }
+            h.update(data.view_of()[pos..end])
+            pos = end
+        }
+        assert md5_eq(h.finalize(), expected)
+    }
+}
+
+test "prop_vpk_v1_and_v2_writer_roundtrip" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    for _ in 0u64..8u64 {
+        let is_v2: bool = t.pick(2u64) == 1u64
+        let w: VpkWriter = if is_v2 { VpkWriter.v2() } else { VpkWriter.v1() }
+        let n_files: u64 = 1u64 + t.pick(8u64)
+        let paths: Vec<str> = Vec.new()
+        let bodies: Vec<Vec<u8>> = Vec.new()
+
+        let i: u64 = 0u64
+        while i < n_files {
+            let p: str = tape_vpk_path(mut t, i)
+            let sz: u64 = t.pick(180u64)
+            let body: Vec<u8> = tape_bytes(mut t, sz)
+            let pre: u16 = t.pick(64u64).to_u16()
+            w.add_file_with_preload(p, body.view_of(), pre)?
+            paths.push(p)
+            bodies.push(move body)
+            i += 1u64
+        }
+
+        let raw: Vec<u8> = w.finish()?
+        let buf: [u8] = raw.view_of()
+        let view: VpkView = VpkView.parse(buf)?
+        if is_v2 {
+            let .Some(ver) = view.verify_v2_md5(buf)? else { assert false; return }
+            assert ver.is_valid()
+        }
+
+        let arc: VpkArchive = VpkArchive.parse(buf)?
+        assert arc.len() == n_files
+        let k: u64 = 0u64
+        while k < n_files {
+            let .Some(e) = arc.get(paths[k]) else { assert false; return }
+            let extracted: Vec<u8> = e.read_embedded(buf, true)?
+            assert std.bytes.eq(extracted.view_of(), bodies[k].view_of())
+            k += 1u64
+        }
+    }
+}
+
+test "prop_wad_iwad_pwad_roundtrip" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    for _ in 0u64..8u64 {
+        let is_iwad: bool = t.pick(2u64) == 0u64
+        let w: WadWriter = if is_iwad { WadWriter.iwad() } else { WadWriter.pwad() }
+        let n_lumps: u64 = 1u64 + t.pick(8u64)
+        let names: Vec<str> = Vec.new()
+        let bodies: Vec<Vec<u8>> = Vec.new()
+
+        let i: u64 = 0u64
+        while i < n_lumps {
+            let nm: str = tape_wad_name(mut t, i)
+            if t.pick(4u64) == 0u64 {
+                w.add_marker(nm)?
+                names.push(nm)
+                bodies.push(Vec.new())
+            } else {
+                let body: Vec<u8> = tape_bytes(mut t, t.pick(160u64))
+                w.add_lump(nm, body.view_of())?
+                names.push(nm)
+                bodies.push(move body)
+            }
+            i += 1u64
+        }
+
+        let raw: Vec<u8> = w.finish()?
+        let v: WadView = WadView.parse(raw.view_of())?
+        assert v.kind() == (if is_iwad { .Iwad } else { .Pwad })
+        assert v.len() == n_lumps
+
+        let it: WadLumpIter = v.lumps()
+        let idx: u64 = 0u64
+        loop {
+            let .Some(l) = it.next(raw.view_of())? else { break }
+            assert l.name_str(raw.view_of())? == names[idx]
+            assert std.bytes.eq(l.data_slice(raw.view_of())?, bodies[idx].view_of())
+            idx += 1u64
+        }
+        assert idx == n_lumps
+    }
+}
+
+test "prop_pak_writer_roundtrip" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    for _ in 0u64..8u64 {
+        let w: PakWriter = PakWriter.new()
+        let n_files: u64 = 1u64 + t.pick(8u64)
+        let paths: Vec<str> = Vec.new()
+        let bodies: Vec<Vec<u8>> = Vec.new()
+
+        let i: u64 = 0u64
+        while i < n_files {
+            let p: str = tape_vpk_path(mut t, i)
+            let body: Vec<u8> = tape_bytes(mut t, t.pick(160u64))
+            w.add_file(p, body.view_of())?
+            paths.push(p)
+            bodies.push(move body)
+            i += 1u64
+        }
+
+        let raw: Vec<u8> = w.finish()?
+        let v: PakView = PakView.parse(raw.view_of())?
+        assert v.len() == n_files
+
+        let it: PakEntryIter = v.entries()
+        let idx: u64 = 0u64
+        loop {
+            let .Some(e) = it.next(raw.view_of())? else { break }
+            assert e.name_str(raw.view_of())? == paths[idx]
+            assert std.bytes.eq(e.data_slice(raw.view_of())?, bodies[idx].view_of())
+            idx += 1u64
+        }
+        assert idx == n_files
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Zero-Trap Fuzz Harnesses (VPK, WAD, PAK)
+// ---------------------------------------------------------------------------
+
+test "fuzz_zero_traps_vpk_arbitrary_and_mutated" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let w: VpkWriter = VpkWriter.v2()
+    w.add_file_with_preload("materials/a.vmt", std.bytes.of_str("vpk fuzz material payload").view_of(), 8u16)?
+    w.add_file("scripts/b.lua", std.bytes.of_str("print(42)\n").view_of())?
+    w.add_archive_md5(VpkArchiveMd5Entry {
+        archive_index: 0u32,
+        starting_offset: 0u32,
+        count: 8u32,
+        md5: [0x11u8; 16],
+    })?
+    w.set_signature(std.bytes.of_str("PK").view_of(), std.bytes.of_str("SIG").view_of())?
+    let base: Vec<u8> = w.finish()?
+
+    let strict: ArchiveLimits = ArchiveLimits {
+        max_input_bytes: 65_536u64,
+        max_entries: 64u64,
+        max_entry_bytes: 16_384u64,
+        max_path_bytes: 256u64,
+        max_preload_bytes: 4_096u64,
+        max_archive_md5_entries: 64u64,
+    }
+
+    // Arbitrary inputs
+    for _ in 0u64..16u64 {
+        let junk: Vec<u8> = tape_bytes(mut t, t.pick(128u64))
+        let _ = try VpkArchive.parse_with_limits(junk.view_of(), strict)
+    }
+
+    // Bit-flipped & truncated mutations of a valid VPK v2
+    for _ in 0u64..20u64 {
+        let m: Vec<u8> = base.clone()
+        let flips: u64 = 1u64 + t.pick(5u64)
+        let f: u64 = 0u64
+        while f < flips {
+            let pos: u64 = t.pick(m.len())
+            m[pos] = m[pos] ^ (1u64 + t.pick(255u64)).to_u8()
+            f += 1u64
+        }
+        if t.pick(3u64) == 0u64 {
+            m.truncate(t.pick(m.len()))
+        }
+        let mv: [u8] = m.view_of()
+        let rv: Result<VpkView, ArchiveError> = try VpkView.parse_with_limits(mv, strict)
+        if rv is .Ok(view) {
+            let it: VpkEntryIter = view.entries()
+            loop {
+                let step: Result<Option<VpkEntry>, ArchiveError> = try it.next(mv)
+                if step is .Ok(.Some(e)) {
+                    let _ = try e.path_string(mv)
+                    let _ = try e.verify_crc32_embedded(mv)
+                } else {
+                    break
+                }
+            }
+            let _ = try view.verify_v2_md5(mv)
+            let _ = try view.signature_section(mv)
+        }
+    }
+}
+
+test "fuzz_zero_traps_wad_arbitrary_and_mutated" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let w: WadWriter = WadWriter.iwad()
+    w.add_lump("PLAYPAL", std.bytes.of_str("0123456789abcdef").view_of())?
+    w.add_marker("E1M1")?
+    w.add_lump("THINGS", std.bytes.of_str("things-body").view_of())?
+    let base: Vec<u8> = w.finish()?
+
+    let strict: ArchiveLimits = ArchiveLimits.strict()
+    for _ in 0u64..16u64 {
+        let junk: Vec<u8> = tape_bytes(mut t, t.pick(96u64))
+        let rv: Result<WadView, ArchiveError> = try WadView.parse_with_limits(junk.view_of(), strict)
+        if rv is .Ok(v) {
+            let it: WadLumpIter = v.lumps()
+            let _ = try it.next(junk.view_of())
+        }
+    }
+    for _ in 0u64..16u64 {
+        let m: Vec<u8> = base.clone()
+        let pos: u64 = t.pick(m.len())
+        m[pos] = m[pos] ^ (1u64 + t.pick(255u64)).to_u8()
+        if t.pick(3u64) == 0u64 {
+            m.truncate(t.pick(m.len()))
+        }
+        let mv: [u8] = m.view_of()
+        let rv: Result<WadView, ArchiveError> = try WadView.parse_with_limits(mv, strict)
+        if rv is .Ok(v) {
+            let it: WadLumpIter = v.lumps()
+            loop {
+                let step: Result<Option<WadLump>, ArchiveError> = try it.next(mv)
+                if step is .Ok(.Some(l)) {
+                    let _ = try l.data_slice(mv)
+                    let _ = try l.name_str(mv)
+                } else {
+                    break
+                }
+            }
+        }
+    }
+}
+
+test "fuzz_zero_traps_pak_arbitrary_and_mutated" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let w: PakWriter = PakWriter.new()
+    w.add_file("progs.dat", std.bytes.of_str("progs-payload").view_of())?
+    w.add_file("maps/e1m1.bsp", std.bytes.of_str("bsp-payload").view_of())?
+    let base: Vec<u8> = w.finish()?
+
+    let strict: ArchiveLimits = ArchiveLimits.strict()
+    for _ in 0u64..16u64 {
+        let junk: Vec<u8> = tape_bytes(mut t, t.pick(128u64))
+        let rv: Result<PakView, ArchiveError> = try PakView.parse_with_limits(junk.view_of(), strict)
+        if rv is .Ok(v) {
+            let it: PakEntryIter = v.entries()
+            let _ = try it.next(junk.view_of())
+        }
+    }
+    for _ in 0u64..16u64 {
+        let m: Vec<u8> = base.clone()
+        let pos: u64 = t.pick(m.len())
+        m[pos] = m[pos] ^ (1u64 + t.pick(255u64)).to_u8()
+        if t.pick(3u64) == 0u64 {
+            m.truncate(t.pick(m.len()))
+        }
+        let mv: [u8] = m.view_of()
+        let rv: Result<PakView, ArchiveError> = try PakView.parse_with_limits(mv, strict)
+        if rv is .Ok(v) {
+            let it: PakEntryIter = v.entries()
+            loop {
+                let step: Result<Option<PakEntry>, ArchiveError> = try it.next(mv)
+                if step is .Ok(.Some(e)) {
+                    let _ = try e.data_slice(mv)
+                    let _ = try e.name_str(mv)
+                } else {
+                    break
+                }
+            }
+        }
+    }
+}

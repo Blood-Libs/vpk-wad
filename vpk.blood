@@ -1,0 +1,1214 @@
+/// Valve VPK v1 & v2 (Source / Source 2 Engine) zero-allocation parser,
+/// 3-level tree iterator (`VpkEntryIter`), zero-copy embedded payload & preload extraction,
+/// CRC-32 IEEE verification, VPK v2 MD5 & signature section parsing, and indexed `VpkArchive`.
+namespace vpk_wad
+
+/// Valve VPK magic signature (`0x55AA1234`, little-endian).
+pub const VPK_MAGIC: u32 = 0x55aa_1234u32
+/// VPK v1 header size in bytes (12B: signature, version, tree_size).
+pub const VPK_V1_HEADER_SIZE: u64 = 12u64
+/// VPK v2 header size in bytes (28B: v1 + 4 section size fields).
+pub const VPK_V2_HEADER_SIZE: u64 = 28u64
+/// Special `archive_index` meaning payload bytes are embedded in the directory `.vpk`.
+pub const VPK_DIR_ARCHIVE_INDEX: u16 = 0x7fffu16
+/// Mandatory 2-byte terminator at the end of every 18-byte VPK directory record.
+pub const VPK_ENTRY_TERMINATOR: u16 = 0xffffu16
+/// Fixed byte size of one VPK directory entry record before inline preload bytes.
+pub const VPK_ENTRY_RECORD_SIZE: u64 = 18u64
+/// Fixed byte size of one VPK v2 `ArchiveMd5Entry` record (12B header + 16B MD5).
+pub const VPK_ARCHIVE_MD5_ENTRY_SIZE: u64 = 28u64
+/// Fixed byte size of the VPK v2 `OtherMd5` footer (three 16-byte MD5 digests).
+pub const VPK_OTHER_MD5_SIZE: u64 = 48u64
+
+// Tree state-machine constants for `VpkEntryIter`.
+priv const TREE_STATE_EXT: u8 = 0u8
+priv const TREE_STATE_DIR: u8 = 1u8
+priv const TREE_STATE_NAME: u8 = 2u8
+priv const TREE_STATE_DONE: u8 = 3u8
+
+// ---------------------------------------------------------------------------
+// Header & Section Descriptors
+// ---------------------------------------------------------------------------
+
+/// Parsed Valve VPK v1 (12B) or v2 (28B) header (`@derive(Copy)`, 28 bytes).
+@derive(Copy, Eq, Show)
+pub struct VpkHeader {
+    /// Format version (`1` or `2`).
+    pub version: u32
+    /// Byte length of the 3-level NUL-terminated directory tree.
+    pub tree_size: u32
+    /// VPK v2 embedded file-data section byte length (`0` for v1).
+    pub file_data_section_size: u32
+    /// VPK v2 archive MD5 section byte length (`0` for v1; multiple of 28 for v2).
+    pub archive_md5_section_size: u32
+    /// VPK v2 other MD5 section byte length (`0` or `48`).
+    pub other_md5_section_size: u32
+    /// VPK v2 public-key + signature section byte length (`0` for v1).
+    pub signature_section_size: u32
+    /// Header byte length (`12` for v1, `28` for v2).
+    pub header_size: u32
+}
+
+/// Byte offset where the VPK directory tree begins (`header_size`).
+@inline(always)
+pub fn VpkHeader.tree_offset(h: VpkHeader) -> u64 {
+    h.header_size.to_u64()
+}
+
+/// Byte offset immediately after the VPK directory tree (`header_size + tree_size`).
+@inline(always)
+pub fn VpkHeader.tree_end(h: VpkHeader) -> u64 {
+    h.header_size.to_u64() + h.tree_size.to_u64()
+}
+
+/// Byte offset where embedded `0x7FFF` file payloads begin (identical to `tree_end`).
+@inline(always)
+pub fn VpkHeader.data_offset(h: VpkHeader) -> u64 {
+    h.tree_end()
+}
+
+/// Byte offset of the VPK v2 `ArchiveMd5` section (`tree_end + file_data_section_size`).
+@inline(always)
+pub fn VpkHeader.archive_md5_offset(h: VpkHeader) -> u64 {
+    h.tree_end() + h.file_data_section_size.to_u64()
+}
+
+/// Byte offset of the VPK v2 `OtherMd5` 48-byte footer.
+@inline(always)
+pub fn VpkHeader.other_md5_offset(h: VpkHeader) -> u64 {
+    h.archive_md5_offset() + h.archive_md5_section_size.to_u64()
+}
+
+/// Byte offset of the VPK v2 signature section.
+@inline(always)
+pub fn VpkHeader.signature_offset(h: VpkHeader) -> u64 {
+    h.other_md5_offset() + h.other_md5_section_size.to_u64()
+}
+
+/// One 28-byte VPK v2 external archive MD5 chunk entry (`@derive(Copy)`).
+@derive(Copy, Eq, Show)
+pub struct VpkArchiveMd5Entry {
+    /// Archive index (`pak01_NNN.vpk`, or `0x7FFF` for the directory file).
+    pub archive_index: u32
+    /// Starting byte offset inside the referenced archive.
+    pub starting_offset: u32
+    /// Byte length hashed by `md5`.
+    pub count: u32
+    /// 16-byte MD5 digest of `[starting_offset .. starting_offset + count)`.
+    pub md5: [u8; 16]
+}
+
+/// Zero-allocation iterator over VPK v2 `ArchiveMd5Entry` records.
+@derive(Copy, Eq, Show)
+pub struct VpkArchiveMd5Iter {
+    priv section_offset: u64
+    priv next_idx: u64
+    priv count: u64
+}
+
+/// Advances the `ArchiveMd5` iterator (zero heap allocations).
+pub fn VpkArchiveMd5Iter.next(
+    mut it: VpkArchiveMd5Iter,
+    data: [u8],
+) -> Option<VpkArchiveMd5Entry> fails { ArchiveError } {
+    if it.next_idx >= it.count {
+        return .None
+    }
+    let off: u64 = checked_add_u64(
+        it.section_offset,
+        checked_mul_u64(it.next_idx, VPK_ARCHIVE_MD5_ENTRY_SIZE)?,
+    )?
+    let end: u64 = checked_add_u64(off, VPK_ARCHIVE_MD5_ENTRY_SIZE)?
+    if end > data.len() {
+        fail .Truncated { needed: end, available: data.len() }
+    }
+    let archive_index: u32 = std.bytes.load_u32_le(data, off)
+    let starting_offset: u32 = std.bytes.load_u32_le(data, off + 4u64)
+    let count: u32 = std.bytes.load_u32_le(data, off + 8u64)
+    let digest: [u8; 16] = [0u8; 16]
+    let k: u64 = 0u64
+    while k < 16u64 {
+        digest[k] = data[off + 12u64 + k]
+        k += 1u64
+    }
+    it.next_idx += 1u64
+    .Some(VpkArchiveMd5Entry {
+        archive_index,
+        starting_offset,
+        count,
+        md5: digest,
+    })
+}
+
+/// Number of remaining `VpkArchiveMd5Entry` records.
+@inline(always)
+pub fn VpkArchiveMd5Iter.remaining(it: VpkArchiveMd5Iter) -> u64 {
+    if it.next_idx >= it.count { 0u64 } else { it.count - it.next_idx }
+}
+
+/// VPK v2 48-byte `OtherMd5` integrity footer (`@derive(Copy)`).
+@derive(Copy, Eq, Show)
+pub struct VpkOtherMd5 {
+    /// MD5 of the directory tree section.
+    pub tree_checksum: [u8; 16]
+    /// MD5 of the `ArchiveMd5` section.
+    pub archive_md5_checksum: [u8; 16]
+    /// MD5 of the whole file up to `other_md5_offset + 32`.
+    pub whole_file_checksum: [u8; 16]
+}
+
+/// Zero-copy descriptor of a VPK v2 public-key + signature footer (`@derive(Copy)`, 32 bytes).
+@derive(Copy, Eq, Show)
+pub struct VpkSignatureSection {
+    /// Byte offset of the public key blob in the VPK buffer.
+    pub public_key_offset: u64
+    /// Byte length of the public key blob.
+    pub public_key_len: u64
+    /// Byte offset of the signature blob in the VPK buffer.
+    pub signature_offset: u64
+    /// Byte length of the signature blob.
+    pub signature_len: u64
+}
+
+/// Returns the zero-copy public key slice from `data`.
+@inline(always)
+pub fn VpkSignatureSection.public_key_slice(s: VpkSignatureSection, data: [u8]) -> [u8] {
+    let end: u64 = s.public_key_offset + s.public_key_len
+    if end <= data.len() {
+        data[s.public_key_offset..end]
+    } else {
+        data[0u64..0u64]
+    }
+}
+
+/// Returns the zero-copy signature slice from `data`.
+@inline(always)
+pub fn VpkSignatureSection.signature_slice(s: VpkSignatureSection, data: [u8]) -> [u8] {
+    let end: u64 = s.signature_offset + s.signature_len
+    if end <= data.len() {
+        data[s.signature_offset..end]
+    } else {
+        data[0u64..0u64]
+    }
+}
+
+/// Verification verdict for the three VPK v2 `OtherMd5` digests.
+@derive(Copy, Eq, Show)
+pub struct VpkVerification {
+    /// `true` if `MD5(tree)` matched `tree_checksum`.
+    pub tree_md5_ok: bool
+    /// `true` if `MD5(archive_md5_section)` matched `archive_md5_checksum`.
+    pub archive_md5_ok: bool
+    /// `true` if `MD5(data[0..other_md5_offset + 32])` matched `whole_file_checksum`.
+    pub whole_file_md5_ok: bool
+}
+
+/// Returns `true` when all three VPK v2 MD5 digests verified cleanly.
+@inline(always)
+pub fn VpkVerification.is_valid(v: VpkVerification) -> bool {
+    v.tree_md5_ok && v.archive_md5_ok && v.whole_file_md5_ok
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Copy Entry Descriptor (`VpkEntry`, 48 bytes `Copy`)
+// ---------------------------------------------------------------------------
+
+/// One Valve VPK directory entry (zero-copy offsets into the VPK byte buffer, 48 bytes `Copy`).
+@derive(Copy, Eq, Show)
+pub struct VpkEntry {
+    /// Start offset of extension bytes inside the VPK buffer (`ext_len == 0` for `" "`).
+    pub ext_start: u32
+    /// Byte length of extension (`0` when wire value was `" "`).
+    pub ext_len: u16
+    /// Start offset of directory bytes inside the VPK buffer (`dir_len == 0` for `" "`).
+    pub dir_start: u32
+    /// Byte length of directory (`0` when wire value was `" "`).
+    pub dir_len: u16
+    /// Start offset of filename stem bytes inside the VPK buffer.
+    pub name_start: u32
+    /// Byte length of filename stem.
+    pub name_len: u16
+    /// Start offset of inline preload bytes inside the VPK buffer.
+    pub preload_offset: u32
+    /// Byte length of inline preload bytes.
+    pub preload_len: u16
+    /// Target archive index (`0x7FFF` = embedded in this `_dir.vpk` data section).
+    pub archive_index: u16
+    /// IEEE 802.3 CRC-32 of the complete payload (`preload || entry_data`).
+    pub crc32: u32
+    /// Raw offset of the non-preload payload (relative to `data_base` when embedded).
+    pub entry_offset: u32
+    /// Byte length of the non-preload payload.
+    pub entry_length: u32
+    /// Absolute byte offset where the VPK's embedded data section starts (`header_size + tree_size`).
+    pub data_base: u64
+}
+
+/// Returns the extension bytes (`[]` when extension was `" "`), zero-copy.
+@inline(always)
+pub fn VpkEntry.ext_bytes(e: VpkEntry, data: [u8]) -> [u8] {
+    if e.ext_len == 0u16 {
+        return data[0u64..0u64]
+    }
+    let s: u64 = e.ext_start.to_u64()
+    let end: u64 = s + e.ext_len.to_u64()
+    if end <= data.len() { data[s..end] } else { data[0u64..0u64] }
+}
+
+/// Returns the directory path bytes (`[]` when directory was `" "`), zero-copy.
+@inline(always)
+pub fn VpkEntry.dir_bytes(e: VpkEntry, data: [u8]) -> [u8] {
+    if e.dir_len == 0u16 {
+        return data[0u64..0u64]
+    }
+    let s: u64 = e.dir_start.to_u64()
+    let end: u64 = s + e.dir_len.to_u64()
+    if end <= data.len() { data[s..end] } else { data[0u64..0u64] }
+}
+
+/// Returns the filename stem bytes, zero-copy.
+@inline(always)
+pub fn VpkEntry.name_bytes(e: VpkEntry, data: [u8]) -> [u8] {
+    if e.name_len == 0u16 {
+        return data[0u64..0u64]
+    }
+    let s: u64 = e.name_start.to_u64()
+    let end: u64 = s + e.name_len.to_u64()
+    if end <= data.len() { data[s..end] } else { data[0u64..0u64] }
+}
+
+/// Returns `true` when the non-preload payload lives in the directory VPK (`0x7FFF`).
+@inline(always)
+pub fn VpkEntry.is_embedded(e: VpkEntry) -> bool {
+    e.archive_index == VPK_DIR_ARCHIVE_INDEX
+}
+
+/// Returns the full payload length in bytes (`preload_len + entry_length`).
+@inline(always)
+pub fn VpkEntry.total_size(e: VpkEntry) -> u64 {
+    e.preload_len.to_u64() + e.entry_length.to_u64()
+}
+
+/// Returns the exact composed path length in bytes (`[dir/]name[.ext]`).
+@inline(always)
+pub fn VpkEntry.path_len(e: VpkEntry) -> u64 {
+    let n: u64 = e.name_len.to_u64()
+    let d: u64 = if e.dir_len > 0u16 { e.dir_len.to_u64() + 1u64 } else { 0u64 }
+    let x: u64 = if e.ext_len > 0u16 { e.ext_len.to_u64() + 1u64 } else { 0u64 }
+    d + n + x
+}
+
+/// Writes the canonical composed path (`[dir/]name[.ext]`) into `dst`, returning byte count
+/// written. Performs **zero heap allocations**.
+pub fn VpkEntry.write_path_into(
+    e: VpkEntry,
+    data: [u8],
+    mut dst: [u8],
+) -> u64 fails { ArchiveError } {
+    let needed: u64 = e.path_len()
+    if needed > dst.len() {
+        fail .BufferTooSmall { needed, capacity: dst.len() }
+    }
+    let pos: u64 = 0u64
+    if e.dir_len > 0u16 {
+        let db: [u8] = e.dir_bytes(data)
+        copy_into_slice(mut dst, pos, db)?
+        pos += db.len()
+        dst[pos] = 47u8 // '/'
+        pos += 1u64
+    }
+    if e.name_len > 0u16 {
+        let nb: [u8] = e.name_bytes(data)
+        copy_into_slice(mut dst, pos, nb)?
+        pos += nb.len()
+    }
+    if e.ext_len > 0u16 {
+        dst[pos] = 46u8 // '.'
+        pos += 1u64
+        let eb: [u8] = e.ext_bytes(data)
+        copy_into_slice(mut dst, pos, eb)?
+        pos += eb.len()
+    }
+    pos
+}
+
+/// Composes and returns the canonical entry path (`[dir/]name[.ext]`) as an owned `str`.
+pub fn VpkEntry.path_string(e: VpkEntry, data: [u8]) -> str fails { ArchiveError } {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(e.path_len())
+    if e.dir_len > 0u16 {
+        b.push_bytes(e.dir_bytes(data))
+        b.push_byte(47u8)
+    }
+    if e.name_len > 0u16 {
+        b.push_bytes(e.name_bytes(data))
+    }
+    if e.ext_len > 0u16 {
+        b.push_byte(46u8)
+        b.push_bytes(e.ext_bytes(data))
+    }
+    b.to_str() catch {
+        std.Malformed { .. } => fail .InvalidUtf8,
+    }
+}
+
+/// Zero-alloc comparison of this entry's composed path against `query` (exact or ASCII-ci).
+pub fn VpkEntry.matches_path(e: VpkEntry, data: [u8], query: str, ignore_case: bool) -> bool {
+    let plen: u64 = e.path_len()
+    if plen != query.len() {
+        return false
+    }
+    let qi: u64 = 0u64
+    if e.dir_len > 0u16 {
+        let db: [u8] = e.dir_bytes(data)
+        let i: u64 = 0u64
+        while i < db.len() {
+            let a: u8 = if ignore_case { ascii_lower(db[i]) } else { db[i] }
+            let b: u8 = if ignore_case { ascii_lower(query.byte(qi)) } else { query.byte(qi) }
+            if a != b { return false }
+            i += 1u64
+            qi += 1u64
+        }
+        if query.byte(qi) != 47u8 { return false }
+        qi += 1u64
+    }
+    if e.name_len > 0u16 {
+        let nb: [u8] = e.name_bytes(data)
+        let i: u64 = 0u64
+        while i < nb.len() {
+            let a: u8 = if ignore_case { ascii_lower(nb[i]) } else { nb[i] }
+            let b: u8 = if ignore_case { ascii_lower(query.byte(qi)) } else { query.byte(qi) }
+            if a != b { return false }
+            i += 1u64
+            qi += 1u64
+        }
+    }
+    if e.ext_len > 0u16 {
+        if query.byte(qi) != 46u8 { return false }
+        qi += 1u64
+        let eb: [u8] = e.ext_bytes(data)
+        let i: u64 = 0u64
+        while i < eb.len() {
+            let a: u8 = if ignore_case { ascii_lower(eb[i]) } else { eb[i] }
+            let b: u8 = if ignore_case { ascii_lower(query.byte(qi)) } else { query.byte(qi) }
+            if a != b { return false }
+            i += 1u64
+            qi += 1u64
+        }
+    }
+    qi == plen
+}
+
+/// Returns the zero-copy inline preload byte slice from `data`.
+@inline(always)
+pub fn VpkEntry.preload_slice(e: VpkEntry, data: [u8]) -> [u8] {
+    if e.preload_len == 0u16 {
+        return data[0u64..0u64]
+    }
+    let s: u64 = e.preload_offset.to_u64()
+    let end: u64 = s + e.preload_len.to_u64()
+    if end <= data.len() { data[s..end] } else { data[0u64..0u64] }
+}
+
+/// Returns the absolute offset inside the directory `.vpk` for an embedded entry.
+@inline(always)
+pub fn VpkEntry.embedded_offset(e: VpkEntry) -> u64 {
+    e.data_base + e.entry_offset.to_u64()
+}
+
+/// Returns a zero-copy slice of the embedded (`0x7FFF`) payload tail inside `data`.
+/// Fails with `.ExternalArchiveRequired` when `archive_index != 0x7FFF` and `entry_length > 0`.
+pub fn VpkEntry.embedded_slice(e: VpkEntry, data: [u8]) -> [u8] fails { ArchiveError } {
+    let len: u64 = e.entry_length.to_u64()
+    if len == 0u64 {
+        return data[0u64..0u64]
+    }
+    if e.archive_index != VPK_DIR_ARCHIVE_INDEX {
+        fail .ExternalArchiveRequired { archive_index: e.archive_index }
+    }
+    let off: u64 = checked_add_u64(e.data_base, e.entry_offset.to_u64())?
+    let end: u64 = check_range(off, len, data.len())?
+    data[off..end]
+}
+
+/// Computes the IEEE CRC-32 of `preload || embedded_tail` without heap allocation.
+pub fn VpkEntry.compute_crc32_embedded(e: VpkEntry, data: [u8]) -> u32 fails { ArchiveError } {
+    let pre: [u8] = e.preload_slice(data)
+    let body: [u8] = e.embedded_slice(data)?
+    crc32_ieee_two(pre, body)
+}
+
+/// Verifies the entry's IEEE CRC-32 against `preload || embedded_tail` (zero-alloc).
+pub fn VpkEntry.verify_crc32_embedded(e: VpkEntry, data: [u8]) fails { ArchiveError } {
+    let actual: u32 = e.compute_crc32_embedded(data)?
+    if actual != e.crc32 {
+        fail .CrcMismatch { expected: e.crc32, actual }
+    }
+}
+
+/// Copies `preload || embedded_tail` into `dst` (zero-alloc) and optionally checks CRC-32.
+pub fn VpkEntry.read_embedded_into(
+    e: VpkEntry,
+    data: [u8],
+    verify_crc: bool,
+    mut dst: [u8],
+) -> u64 fails { ArchiveError } {
+    let pre: [u8] = e.preload_slice(data)
+    let body: [u8] = e.embedded_slice(data)?
+    let total: u64 = checked_add_u64(pre.len(), body.len())?
+    if total > dst.len() {
+        fail .BufferTooSmall { needed: total, capacity: dst.len() }
+    }
+    if verify_crc {
+        let actual: u32 = crc32_ieee_two(pre, body)
+        if actual != e.crc32 {
+            fail .CrcMismatch { expected: e.crc32, actual }
+        }
+    }
+    copy_into_slice(mut dst, 0u64, pre)?
+    copy_into_slice(mut dst, pre.len(), body)?
+    total
+}
+
+/// Extracts `preload || embedded_tail` into a newly allocated `Vec<u8>`, optionally verifying CRC-32.
+pub fn VpkEntry.read_embedded(
+    e: VpkEntry,
+    data: [u8],
+    verify_crc: bool,
+) -> Vec<u8> fails { ArchiveError } {
+    let pre: [u8] = e.preload_slice(data)
+    let body: [u8] = e.embedded_slice(data)?
+    let total: u64 = checked_add_u64(pre.len(), body.len())?
+    if verify_crc {
+        let actual: u32 = crc32_ieee_two(pre, body)
+        if actual != e.crc32 {
+            fail .CrcMismatch { expected: e.crc32, actual }
+        }
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total)
+    out.push_bytes(pre)
+    out.push_bytes(body)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Copies `preload || external_chunk` into `dst` (zero-alloc) for a numbered archive part
+/// (`pak01_NNN.vpk`), optionally verifying IEEE CRC-32.
+pub fn VpkEntry.read_with_external_into(
+    e: VpkEntry,
+    dir_data: [u8],
+    external_archive: [u8],
+    verify_crc: bool,
+    mut dst: [u8],
+) -> u64 fails { ArchiveError } {
+    let pre: [u8] = e.preload_slice(dir_data)
+    let len: u64 = e.entry_length.to_u64()
+    let body: [u8] = if len == 0u64 {
+        external_archive[0u64..0u64]
+    } else {
+        let start: u64 = e.entry_offset.to_u64()
+        let end: u64 = check_range(start, len, external_archive.len())?
+        external_archive[start..end]
+    }
+    let total: u64 = checked_add_u64(pre.len(), body.len())?
+    if total > dst.len() {
+        fail .BufferTooSmall { needed: total, capacity: dst.len() }
+    }
+    if verify_crc {
+        let actual: u32 = crc32_ieee_two(pre, body)
+        if actual != e.crc32 {
+            fail .CrcMismatch { expected: e.crc32, actual }
+        }
+    }
+    copy_into_slice(mut dst, 0u64, pre)?
+    copy_into_slice(mut dst, pre.len(), body)?
+    total
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Alloc Tree Iterator (`VpkEntryIter`, 57 bytes `Copy`)
+// ---------------------------------------------------------------------------
+
+/// Zero-allocation iterator traversing the 3-level VPK directory tree
+/// (`extension -> directory -> filename -> 18B record + preload`).
+/// Provably zero heap allocations under `@budget(max_heap_allocs: 0)`.
+@derive(Copy, Eq, Show)
+pub struct VpkEntryIter {
+    priv pos: u64
+    priv tree_end: u64
+    priv data_section_end: u64
+    priv max_entry_bytes: u64
+    priv ext_start: u32
+    priv dir_start: u32
+    priv count: u32
+    priv max_entries: u32
+    priv ext_len: u16
+    priv dir_len: u16
+    priv max_path_bytes: u16
+    priv max_preload_bytes: u16
+    priv state: u8
+}
+
+/// Scans a NUL-terminated UTF-8 component inside `data[pos .. tree_end]`, returning
+/// `(start, raw_len, next_pos)` or failing with `.MalformedTree` / `.InvalidUtf8`.
+@inline
+priv fn read_tree_cstring(
+    data: [u8],
+    pos: u64,
+    tree_end: u64,
+) -> (u64, u64, u64) fails { ArchiveError } {
+    if pos >= tree_end {
+        fail .MalformedTree
+    }
+    let nul: u64 = std.bytes.find_byte(data, pos, tree_end, 0u8)
+    if nul >= tree_end {
+        fail .MalformedTree
+    }
+    let len: u64 = nul - pos
+    if len > 0u64 {
+        std.bytes.validate_utf8(data[pos..nul]) catch {
+            std.Malformed { .. } => fail .InvalidUtf8,
+        }
+    }
+    (pos, len, nul + 1u64)
+}
+
+/// Advances the VPK directory tree iterator and yields the next `VpkEntry` with zero
+/// heap allocations.
+pub fn VpkEntryIter.next(mut it: VpkEntryIter, data: [u8]) -> Option<VpkEntry> fails { ArchiveError } {
+    if it.state == TREE_STATE_DONE {
+        return .None
+    }
+    // Empty zero-length tree yields no entries.
+    if it.pos == it.tree_end && it.state == TREE_STATE_EXT && it.count == 0u32 {
+        it.state = TREE_STATE_DONE
+        return .None
+    }
+
+    loop {
+        if it.state == TREE_STATE_EXT {
+            let (s, raw_len, next_p) = read_tree_cstring(data, it.pos, it.tree_end)?
+            it.pos = next_p
+            if raw_len == 0u64 {
+                it.state = TREE_STATE_DONE
+                return .None
+            }
+            let norm_len: u64 = if raw_len == 1u64 && data[s] == 32u8 { 0u64 } else { raw_len }
+            if norm_len > it.max_path_bytes.to_u64() || s > std.u32.MAX.to_u64() {
+                fail .LimitExceeded { limit: it.max_path_bytes.to_u64(), actual: norm_len }
+            }
+            it.ext_start = s.to_u32()
+            it.ext_len = norm_len.to_u16()
+            it.state = TREE_STATE_DIR
+        } else if it.state == TREE_STATE_DIR {
+            let (s, raw_len, next_p) = read_tree_cstring(data, it.pos, it.tree_end)?
+            it.pos = next_p
+            if raw_len == 0u64 {
+                it.state = TREE_STATE_EXT
+                continue
+            }
+            let norm_len: u64 = if raw_len == 1u64 && data[s] == 32u8 { 0u64 } else { raw_len }
+            if norm_len > it.max_path_bytes.to_u64() || s > std.u32.MAX.to_u64() {
+                fail .LimitExceeded { limit: it.max_path_bytes.to_u64(), actual: norm_len }
+            }
+            it.dir_start = s.to_u32()
+            it.dir_len = norm_len.to_u16()
+            it.state = TREE_STATE_NAME
+        } else if it.state == TREE_STATE_NAME {
+            let (s, raw_len, next_p) = read_tree_cstring(data, it.pos, it.tree_end)?
+            it.pos = next_p
+            if raw_len == 0u64 {
+                it.state = TREE_STATE_DIR
+                continue
+            }
+            let norm_name_len: u64 = if raw_len == 1u64 && data[s] == 32u8 { 0u64 } else { raw_len }
+            if norm_name_len > it.max_path_bytes.to_u64() || s > std.u32.MAX.to_u64() {
+                fail .LimitExceeded { limit: it.max_path_bytes.to_u64(), actual: norm_name_len }
+            }
+
+            // Read 18-byte fixed directory entry record.
+            let rec_end: u64 = checked_add_u64(it.pos, VPK_ENTRY_RECORD_SIZE)?
+            if rec_end > it.tree_end {
+                fail .Truncated { needed: rec_end, available: it.tree_end }
+            }
+            let crc32: u32 = std.bytes.load_u32_le(data, it.pos)
+            let preload_len: u16 = std.bytes.load_u16_le(data, it.pos + 4u64)
+            let archive_index: u16 = std.bytes.load_u16_le(data, it.pos + 6u64)
+            let entry_offset: u32 = std.bytes.load_u32_le(data, it.pos + 8u64)
+            let entry_length: u32 = std.bytes.load_u32_le(data, it.pos + 12u64)
+            let terminator: u16 = std.bytes.load_u16_le(data, it.pos + 16u64)
+            if terminator != VPK_ENTRY_TERMINATOR {
+                fail .InvalidTerminator { actual: terminator }
+            }
+
+            let pre64: u64 = preload_len.to_u64()
+            if pre64 > it.max_preload_bytes.to_u64() {
+                fail .LimitExceeded { limit: it.max_preload_bytes.to_u64(), actual: pre64 }
+            }
+            let preload_start: u64 = rec_end
+            let preload_end: u64 = checked_add_u64(preload_start, pre64)?
+            if preload_end > it.tree_end {
+                fail .Truncated { needed: preload_end, available: it.tree_end }
+            }
+            if preload_start > std.u32.MAX.to_u64() {
+                fail .IntegerOverflow
+            }
+            it.pos = preload_end
+
+            // Enforce entry count, total payload size, path length, and path safety.
+            if it.count >= it.max_entries {
+                fail .LimitExceeded {
+                    limit: it.max_entries.to_u64(),
+                    actual: it.count.to_u64() + 1u64,
+                }
+            }
+            let total_size: u64 = pre64 + entry_length.to_u64()
+            if total_size > it.max_entry_bytes {
+                fail .LimitExceeded { limit: it.max_entry_bytes, actual: total_size }
+            }
+
+            let entry: VpkEntry = VpkEntry {
+                ext_start: it.ext_start,
+                ext_len: it.ext_len,
+                dir_start: it.dir_start,
+                dir_len: it.dir_len,
+                name_start: s.to_u32(),
+                name_len: norm_name_len.to_u16(),
+                preload_offset: preload_start.to_u32(),
+                preload_len,
+                archive_index,
+                crc32,
+                entry_offset,
+                entry_length,
+                data_base: it.tree_end,
+            }
+
+            let plen: u64 = entry.path_len()
+            if plen > it.max_path_bytes.to_u64() {
+                fail .LimitExceeded { limit: it.max_path_bytes.to_u64(), actual: plen }
+            }
+            if is_unsafe_vpk_triple(
+                entry.dir_bytes(data),
+                entry.name_bytes(data),
+                entry.ext_bytes(data),
+            ) {
+                fail .UnsafePath
+            }
+            if archive_index == VPK_DIR_ARCHIVE_INDEX && entry_length > 0u32 {
+                let emb_start: u64 = checked_add_u64(it.tree_end, entry_offset.to_u64())?
+                let _ = check_range(emb_start, entry_length.to_u64(), it.data_section_end)?
+            }
+
+            it.count += 1u32
+            return .Some(entry)
+        } else {
+            return .None
+        }
+    }
+}
+
+/// Returns how many entries this iterator has yielded so far.
+@inline(always)
+pub fn VpkEntryIter.yielded_count(it: VpkEntryIter) -> u64 {
+    it.count.to_u64()
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Alloc View (`VpkView`, 56 bytes `Copy`)
+// ---------------------------------------------------------------------------
+
+/// Validated zero-allocation view over a Valve VPK v1 or v2 buffer.
+@derive(Copy, Eq, Show)
+pub struct VpkView {
+    /// Parsed VPK v1 or v2 header.
+    pub header: VpkHeader
+    priv data_section_end: u64
+    priv max_entry_bytes: u64
+    priv max_entries: u32
+    priv max_path_bytes: u16
+    priv max_preload_bytes: u16
+}
+
+/// Clamps a `u64` limit into `u32` (saturating at `std.u32.MAX`).
+@inline(always)
+priv fn clamp_u32(v: u64) -> u32 {
+    if v > std.u32.MAX.to_u64() { std.u32.MAX } else { v.to_u32() }
+}
+
+/// Clamps a `u64` limit into `u16` (saturating at `std.u16.MAX`).
+@inline(always)
+priv fn clamp_u16(v: u64) -> u16 {
+    if v > std.u16.MAX.to_u64() { std.u16.MAX } else { v.to_u16() }
+}
+
+/// Parses and validates a Valve VPK v1 or v2 header with default limits (zero-alloc).
+pub fn VpkView.parse(data: [u8]) -> VpkView fails { ArchiveError } {
+    VpkView.parse_with_limits(data, ArchiveLimits.default())?
+}
+
+/// Parses and validates a Valve VPK v1 or v2 header under `limits` (zero-alloc).
+pub fn VpkView.parse_with_limits(data: [u8], limits: ArchiveLimits) -> VpkView fails { ArchiveError } {
+    if data.len() > limits.max_input_bytes {
+        fail .LimitExceeded { limit: limits.max_input_bytes, actual: data.len() }
+    }
+    if data.len() < VPK_V1_HEADER_SIZE {
+        fail .Truncated { needed: VPK_V1_HEADER_SIZE, available: data.len() }
+    }
+    let magic: u32 = std.bytes.load_u32_le(data, 0u64)
+    if magic != VPK_MAGIC {
+        fail .InvalidMagic { expected: VPK_MAGIC, actual: magic }
+    }
+    let version: u32 = std.bytes.load_u32_le(data, 4u64)
+    let tree_size: u32 = std.bytes.load_u32_le(data, 8u64)
+
+    let header: VpkHeader = if version == 1u32 {
+        VpkHeader {
+            version,
+            tree_size,
+            file_data_section_size: 0u32,
+            archive_md5_section_size: 0u32,
+            other_md5_section_size: 0u32,
+            signature_section_size: 0u32,
+            header_size: VPK_V1_HEADER_SIZE.to_u32(),
+        }
+    } else if version == 2u32 {
+        if data.len() < VPK_V2_HEADER_SIZE {
+            fail .Truncated { needed: VPK_V2_HEADER_SIZE, available: data.len() }
+        }
+        let file_data_section_size: u32 = std.bytes.load_u32_le(data, 12u64)
+        let archive_md5_section_size: u32 = std.bytes.load_u32_le(data, 16u64)
+        let other_md5_section_size: u32 = std.bytes.load_u32_le(data, 20u64)
+        let signature_section_size: u32 = std.bytes.load_u32_le(data, 24u64)
+
+        let am_sz: u64 = archive_md5_section_size.to_u64()
+        if am_sz % VPK_ARCHIVE_MD5_ENTRY_SIZE != 0u64 {
+            fail .InvalidSectionSize { section: SECTION_ARCHIVE_MD5, size: am_sz }
+        }
+        let am_count: u64 = am_sz / VPK_ARCHIVE_MD5_ENTRY_SIZE
+        if am_count > limits.max_archive_md5_entries {
+            fail .LimitExceeded { limit: limits.max_archive_md5_entries, actual: am_count }
+        }
+        let om_sz: u64 = other_md5_section_size.to_u64()
+        if om_sz != 0u64 && om_sz != VPK_OTHER_MD5_SIZE {
+            fail .InvalidSectionSize { section: SECTION_OTHER_MD5, size: om_sz }
+        }
+
+        VpkHeader {
+            version,
+            tree_size,
+            file_data_section_size,
+            archive_md5_section_size,
+            other_md5_section_size,
+            signature_section_size,
+            header_size: VPK_V2_HEADER_SIZE.to_u32(),
+        }
+    } else {
+        fail .UnsupportedVersion { version }
+    }
+
+    let tree_end: u64 = checked_add_u64(header.header_size.to_u64(), header.tree_size.to_u64())?
+    if tree_end > data.len() {
+        fail .Truncated { needed: tree_end, available: data.len() }
+    }
+
+    let data_section_end: u64 = if version == 2u32 {
+        let fd_end: u64 = checked_add_u64(tree_end, header.file_data_section_size.to_u64())?
+        let am_end: u64 = checked_add_u64(fd_end, header.archive_md5_section_size.to_u64())?
+        let om_end: u64 = checked_add_u64(am_end, header.other_md5_section_size.to_u64())?
+        let sig_end: u64 = checked_add_u64(om_end, header.signature_section_size.to_u64())?
+        if sig_end > data.len() {
+            fail .Truncated { needed: sig_end, available: data.len() }
+        }
+        fd_end
+    } else {
+        data.len()
+    }
+
+    VpkView {
+        header,
+        data_section_end,
+        max_entry_bytes: limits.max_entry_bytes,
+        max_entries: clamp_u32(limits.max_entries),
+        max_path_bytes: clamp_u16(limits.max_path_bytes),
+        max_preload_bytes: clamp_u16(limits.max_preload_bytes),
+    }
+}
+
+/// Returns the VPK format version (`1` or `2`).
+@inline(always)
+pub fn VpkView.version(v: VpkView) -> u32 {
+    v.header.version
+}
+
+/// Returns a zero-allocation `VpkEntryIter` over the directory tree.
+@inline(always)
+pub fn VpkView.entries(v: VpkView) -> VpkEntryIter {
+    VpkEntryIter {
+        pos: v.header.tree_offset(),
+        tree_end: v.header.tree_end(),
+        data_section_end: v.data_section_end,
+        max_entry_bytes: v.max_entry_bytes,
+        ext_start: 0u32,
+        dir_start: 0u32,
+        count: 0u32,
+        max_entries: v.max_entries,
+        ext_len: 0u16,
+        dir_len: 0u16,
+        max_path_bytes: v.max_path_bytes,
+        max_preload_bytes: v.max_preload_bytes,
+        state: TREE_STATE_EXT,
+    }
+}
+
+/// Linear zero-alloc lookup by exact path (`"materials/brick/wall01.vmt"`).
+pub fn VpkView.find(v: VpkView, data: [u8], path: str) -> Option<VpkEntry> fails { ArchiveError } {
+    let it: VpkEntryIter = v.entries()
+    loop {
+        let .Some(e) = it.next(data)? else { return .None }
+        if e.matches_path(data, path, false) {
+            return .Some(e)
+        }
+    }
+}
+
+/// Linear zero-alloc lookup by ASCII case-insensitive path.
+pub fn VpkView.find_ignore_case(
+    v: VpkView,
+    data: [u8],
+    path: str,
+) -> Option<VpkEntry> fails { ArchiveError } {
+    let it: VpkEntryIter = v.entries()
+    loop {
+        let .Some(e) = it.next(data)? else { return .None }
+        if e.matches_path(data, path, true) {
+            return .Some(e)
+        }
+    }
+}
+
+/// Returns a zero-allocation iterator over VPK v2 `ArchiveMd5Entry` records (empty for v1).
+@inline(always)
+pub fn VpkView.archive_md5_entries(v: VpkView) -> VpkArchiveMd5Iter {
+    let cnt: u64 = if v.header.version == 2u32 {
+        v.header.archive_md5_section_size.to_u64() / VPK_ARCHIVE_MD5_ENTRY_SIZE
+    } else {
+        0u64
+    }
+    VpkArchiveMd5Iter {
+        section_offset: v.header.archive_md5_offset(),
+        next_idx: 0u64,
+        count: cnt,
+    }
+}
+
+/// Parses the VPK v2 48-byte `OtherMd5` footer (`.None` for v1 or if section size is 0).
+pub fn VpkView.other_md5(v: VpkView, data: [u8]) -> Option<VpkOtherMd5> fails { ArchiveError } {
+    if v.header.version != 2u32 || v.header.other_md5_section_size == 0u32 {
+        return .None
+    }
+    let off: u64 = v.header.other_md5_offset()
+    let end: u64 = checked_add_u64(off, VPK_OTHER_MD5_SIZE)?
+    if end > data.len() {
+        fail .Truncated { needed: end, available: data.len() }
+    }
+    let t: [u8; 16] = [0u8; 16]
+    let a: [u8; 16] = [0u8; 16]
+    let w: [u8; 16] = [0u8; 16]
+    let k: u64 = 0u64
+    while k < 16u64 {
+        t[k] = data[off + k]
+        a[k] = data[off + 16u64 + k]
+        w[k] = data[off + 32u64 + k]
+        k += 1u64
+    }
+    .Some(VpkOtherMd5 {
+        tree_checksum: t,
+        archive_md5_checksum: a,
+        whole_file_checksum: w,
+    })
+}
+
+/// Parses the VPK v2 signature section (`.None` for v1 or if section size is 0).
+pub fn VpkView.signature_section(
+    v: VpkView,
+    data: [u8],
+) -> Option<VpkSignatureSection> fails { ArchiveError } {
+    if v.header.version != 2u32 || v.header.signature_section_size == 0u32 {
+        return .None
+    }
+    let sec_off: u64 = v.header.signature_offset()
+    let sec_len: u64 = v.header.signature_section_size.to_u64()
+    let sec_end: u64 = checked_add_u64(sec_off, sec_len)?
+    if sec_end > data.len() {
+        fail .Truncated { needed: sec_end, available: data.len() }
+    }
+    if sec_len < 8u64 {
+        fail .InvalidSectionSize { section: SECTION_SIGNATURE, size: sec_len }
+    }
+    let pk_len: u64 = std.bytes.load_u32_le(data, sec_off).to_u64()
+    let pk_off: u64 = checked_add_u64(sec_off, 4u64)?
+    let sig_len_off: u64 = checked_add_u64(pk_off, pk_len)?
+    let sig_off: u64 = checked_add_u64(sig_len_off, 4u64)?
+    if sig_off > sec_end {
+        fail .InvalidSectionSize { section: SECTION_SIGNATURE, size: sec_len }
+    }
+    let sig_len: u64 = std.bytes.load_u32_le(data, sig_len_off).to_u64()
+    let total_end: u64 = checked_add_u64(sig_off, sig_len)?
+    if total_end > sec_end {
+        fail .InvalidSectionSize { section: SECTION_SIGNATURE, size: sec_len }
+    }
+    .Some(VpkSignatureSection {
+        public_key_offset: pk_off,
+        public_key_len: pk_len,
+        signature_offset: sig_off,
+        signature_len: sig_len,
+    })
+}
+
+/// Verifies all three VPK v2 `OtherMd5` digests against the actual archive bytes.
+/// Returns `.None` for VPK v1 or VPK v2 without a 48-byte `OtherMd5` section.
+pub fn VpkView.verify_v2_md5(
+    v: VpkView,
+    data: [u8],
+) -> Option<VpkVerification> fails { ArchiveError } {
+    let .Some(expected) = v.other_md5(data)? else { return .None }
+
+    let tree_off: u64 = v.header.tree_offset()
+    let tree_end: u64 = v.header.tree_end()
+    let actual_tree: [u8; 16] = md5(data[tree_off..tree_end])
+
+    let am_off: u64 = v.header.archive_md5_offset()
+    let am_end: u64 = am_off + v.header.archive_md5_section_size.to_u64()
+    let actual_am: [u8; 16] = md5(data[am_off..am_end])
+
+    let wf_end: u64 = checked_add_u64(v.header.other_md5_offset(), 32u64)?
+    let actual_wf: [u8; 16] = md5(data[0u64..wf_end])
+
+    .Some(VpkVerification {
+        tree_md5_ok: md5_eq(actual_tree, expected.tree_checksum),
+        archive_md5_ok: md5_eq(actual_am, expected.archive_md5_checksum),
+        whole_file_md5_ok: md5_eq(actual_wf, expected.whole_file_checksum),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Indexed Owned Archive (`VpkArchive`, Deterministic O(log N) Lookup)
+// ---------------------------------------------------------------------------
+
+/// One indexed entry inside `VpkArchive`, pairing its composed path with its descriptor.
+pub struct VpkIndexedEntry {
+    /// Composed canonical relative path (`[dir/]name[.ext]`).
+    pub path: str
+    /// Parsed `VpkEntry` descriptor.
+    pub entry: VpkEntry
+}
+
+/// Owned, sorted index of a Valve VPK v1/v2 archive providing deterministic O(log N)
+/// binary-search lookup immune to hash-collision DoS (`caps: []`, zero randomness needed).
+pub struct VpkArchive {
+    /// Parsed VPK header.
+    pub header: VpkHeader
+    /// Entries sorted lexicographically by `path` (duplicate paths keep last occurrence).
+    priv entries: Vec<VpkIndexedEntry>
+    /// Parsed VPK v2 archive MD5 chunk entries (empty for v1).
+    priv archive_md5s: Vec<VpkArchiveMd5Entry>
+    /// Parsed VPK v2 48-byte `OtherMd5` footer, if present.
+    priv other_md5_opt: Option<VpkOtherMd5>
+    /// Parsed VPK v2 signature section descriptor, if present.
+    priv signature_opt: Option<VpkSignatureSection>
+}
+
+/// Compares two `str` values lexicographically by UTF-8 bytes.
+priv fn cmp_str_bytes(a: str, b: str) -> Ordering {
+    let al: u64 = a.len()
+    let bl: u64 = b.len()
+    let n: u64 = if al < bl { al } else { bl }
+    let i: u64 = 0u64
+    while i < n {
+        let ab: u8 = a.byte(i)
+        let bb: u8 = b.byte(i)
+        if ab < bb { return .Less }
+        if ab > bb { return .Greater }
+        i += 1u64
+    }
+    if al < bl {
+        .Less
+    } else if al > bl {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+/// Parses a full VPK v1 or v2 directory into an indexed `VpkArchive` with default limits.
+pub fn VpkArchive.parse(data: [u8]) -> VpkArchive fails { ArchiveError } {
+    VpkArchive.parse_with_limits(data, ArchiveLimits.default())?
+}
+
+priv struct VpkSortItem {
+    path: str
+    seq: u64
+    entry: VpkEntry
+}
+
+/// Parses a full VPK v1 or v2 directory into an indexed `VpkArchive` under `limits`.
+pub fn VpkArchive.parse_with_limits(
+    data: [u8],
+    limits: ArchiveLimits,
+) -> VpkArchive fails { ArchiveError } {
+    let view: VpkView = VpkView.parse_with_limits(data, limits)?
+    let raw: Vec<VpkSortItem> = Vec.new()
+    let it: VpkEntryIter = view.entries()
+    let seq: u64 = 0u64
+    loop {
+        let .Some(e) = it.next(data)? else { break }
+        let p: str = e.path_string(data)?
+        raw.push(VpkSortItem { path: p, seq, entry: e })
+        seq += 1u64
+    }
+
+    // Sort deterministically by `(path, seq)` so duplicate paths always keep the last occurrence.
+    raw.sort_by { a, b =>
+        let ord: Ordering = cmp_str_bytes(a.path, b.path)
+        if ord != .Equal {
+            ord
+        } else if a.seq < b.seq {
+            .Less
+        } else if a.seq > b.seq {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+
+    // Deduplicate sorted entries keeping the last occurrence per path.
+    let dedup: Vec<VpkIndexedEntry> = Vec.with_capacity(raw.len())
+    let n: u64 = raw.len()
+    let i: u64 = 0u64
+    while i < n {
+        if i + 1u64 < n && raw[i + 1u64].path == raw[i].path {
+            i += 1u64
+            continue
+        }
+        dedup.push(VpkIndexedEntry {
+            path: raw[i].path.clone(),
+            entry: raw[i].entry,
+        })
+        i += 1u64
+    }
+
+    let am_list: Vec<VpkArchiveMd5Entry> = Vec.new()
+    let am_it: VpkArchiveMd5Iter = view.archive_md5_entries()
+    loop {
+        let .Some(am) = am_it.next(data)? else { break }
+        am_list.push(am)
+    }
+
+    let other_md5_opt: Option<VpkOtherMd5> = view.other_md5(data)?
+    let signature_opt: Option<VpkSignatureSection> = view.signature_section(data)?
+
+    VpkArchive {
+        header: view.header,
+        entries: move dedup,
+        archive_md5s: move am_list,
+        other_md5_opt,
+        signature_opt,
+    }
+}
+
+/// Returns the VPK version (`1` or `2`).
+@inline(always)
+pub fn VpkArchive.version(a: VpkArchive) -> u32 {
+    a.header.version
+}
+
+/// Returns the number of indexed entries.
+@inline(always)
+pub fn VpkArchive.len(a: VpkArchive) -> u64 {
+    a.entries.len()
+}
+
+/// Returns `true` if the archive contains zero entries.
+@inline(always)
+pub fn VpkArchive.is_empty(a: VpkArchive) -> bool {
+    a.entries.is_empty()
+}
+
+/// Binary-search exact lookup by path (`O(log N)`).
+pub fn VpkArchive.get(a: VpkArchive, path: str) -> Option<VpkEntry> {
+    let lo: u64 = 0u64
+    let hi: u64 = a.entries.len()
+    while lo < hi {
+        let mid: u64 = lo + ((hi - lo) >> 1u64)
+        let ord: Ordering = cmp_str_bytes(a.entries[mid].path, path)
+        match ord {
+            .Equal => return .Some(a.entries[mid].entry),
+            .Less => { lo = mid + 1u64 },
+            .Greater => { hi = mid },
+        }
+    }
+    .None
+}
+
+/// Returns `true` if `path` exists in the indexed archive.
+@inline(always)
+pub fn VpkArchive.contains(a: VpkArchive, path: str) -> bool {
+    a.get(path).is_some()
+}
+
+/// Returns the indexed entry at `index` in sorted path order.
+pub fn VpkArchive.entry_at(a: VpkArchive, index: u64) -> Option<VpkEntry> {
+    if index >= a.entries.len() {
+        return .None
+    }
+    .Some(a.entries[index].entry)
+}
+
+/// Returns the sorted path string at `index`.
+pub fn VpkArchive.path_at(a: VpkArchive, index: u64) -> Option<str> {
+    if index >= a.entries.len() {
+        return .None
+    }
+    .Some(a.entries[index].path.clone())
+}
+
+/// Returns a borrowed slice of all VPK v2 `ArchiveMd5Entry` records.
+@inline(always)
+pub fn VpkArchive.archive_md5_entries(a: VpkArchive) -> [VpkArchiveMd5Entry] {
+    a.archive_md5s.view_of()
+}
+
+/// Returns the parsed VPK v2 `OtherMd5` footer, if present.
+@inline(always)
+pub fn VpkArchive.other_md5(a: VpkArchive) -> Option<VpkOtherMd5> {
+    a.other_md5_opt
+}
+
+/// Returns the parsed VPK v2 signature section descriptor, if present.
+@inline(always)
+pub fn VpkArchive.signature(a: VpkArchive) -> Option<VpkSignatureSection> {
+    a.signature_opt
+}
+
+/// Derives the numbered sibling archive filename (`pak01_dir.vpk`, `7` -> `pak01_007.vpk`).
+/// Returns `.None` when `dir_file_name` does not end with `"_dir.vpk"`.
+pub fn sibling_archive_name(dir_file_name: str, archive_index: u16) -> Option<str> {
+    if !dir_file_name.ends_with("_dir.vpk") {
+        return .None
+    }
+    let prefix_len: u64 = dir_file_name.len() - 8u64
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(prefix_len + 10u64)
+    b.push_str_range(dir_file_name, 0u64, prefix_len)
+    b.push_byte(95u8) // '_'
+    let idx: u64 = archive_index.to_u64()
+    if idx < 10u64 {
+        b.push_str("00")
+    } else if idx < 100u64 {
+        b.push_byte(48u8)
+    }
+    b.push_u64(idx)
+    b.push_str(".vpk")
+    let res: Result<str, std.Malformed> = try b.to_str()
+    match res {
+        .Ok(s) => .Some(s),
+        .Err(_) => .None,
+    }
+}

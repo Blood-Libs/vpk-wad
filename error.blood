@@ -1,0 +1,396 @@
+/// Shared error types, defensive anti-DoS limits, little-endian helpers,
+/// path safety validation, and CRC-32 IEEE wrappers for `vpk_wad`.
+namespace vpk_wad
+
+// ---------------------------------------------------------------------------
+// Default Defensive Limits
+// ---------------------------------------------------------------------------
+
+/// Default maximum total archive input size (512 MiB).
+pub const DEFAULT_MAX_INPUT_BYTES: u64 = 536_870_912u64
+/// Default maximum entry / lump count per archive (1,000,000).
+pub const DEFAULT_MAX_ENTRIES: u64 = 1_000_000u64
+/// Default maximum single entry / lump byte length (256 MiB).
+pub const DEFAULT_MAX_ENTRY_BYTES: u64 = 268_435_456u64
+/// Default maximum composed VPK entry path length in bytes (4,096).
+pub const DEFAULT_MAX_PATH_BYTES: u64 = 4_096u64
+/// Default maximum VPK inline preload byte length (`u16::MAX` = 65,535).
+pub const DEFAULT_MAX_PRELOAD_BYTES: u64 = 65_535u64
+/// Default maximum VPK v2 `ArchiveMd5Entry` records (1,000,000).
+pub const DEFAULT_MAX_ARCHIVE_MD5_ENTRIES: u64 = 1_000_000u64
+
+// ---------------------------------------------------------------------------
+// VPK Section Identifiers (for `InvalidSectionSize`)
+// ---------------------------------------------------------------------------
+
+pub const SECTION_TREE: u8 = 1u8
+pub const SECTION_FILE_DATA: u8 = 2u8
+pub const SECTION_ARCHIVE_MD5: u8 = 3u8
+pub const SECTION_OTHER_MD5: u8 = 4u8
+pub const SECTION_SIGNATURE: u8 = 5u8
+pub const SECTION_DIRECTORY: u8 = 6u8
+
+// ---------------------------------------------------------------------------
+// Error Enum
+// ---------------------------------------------------------------------------
+
+/// Zero-allocation error enum returned by all VPK, WAD, and PAK operations.
+@derive(Copy, Eq, Show)
+pub enum ArchiveError {
+    /// Input buffer ended before the required byte count was available.
+    Truncated { needed: u64, available: u64 },
+    /// Container signature / magic word did not match the expected format.
+    InvalidMagic { expected: u32, actual: u32 },
+    /// Format version is not supported (e.g., VPK version not in `{1, 2}`).
+    UnsupportedVersion { version: u32 },
+    /// Container header fields are internally inconsistent or out of range.
+    MalformedHeader,
+    /// VPK directory tree is malformed (unterminated string, trailing overrun, etc.).
+    MalformedTree,
+    /// VPK 18-byte entry terminator was not `0xFFFF`.
+    InvalidTerminator { actual: u16 },
+    /// Entry string or name contained invalid UTF-8 bytes.
+    InvalidUtf8,
+    /// Entry path is unsafe (empty, absolute, traversal `..`, backslash, NUL, or drive prefix).
+    UnsafePath,
+    /// Computed CRC-32 IEEE did not match the recorded entry CRC-32.
+    CrcMismatch { expected: u32, actual: u32 },
+    /// Entry payload resides in an external numbered archive (`archive_index != 0x7FFF`).
+    ExternalArchiveRequired { archive_index: u16 },
+    /// Section byte size violates format alignment or fixed-length requirements.
+    InvalidSectionSize { section: u8, size: u64 },
+    /// Entry or lump payload range lies outside the archive buffer bounds.
+    EntryOutOfBounds { offset: u64, len: u64, available: u64 },
+    /// Input size, entry count, path length, or payload length exceeded `ArchiveLimits`.
+    LimitExceeded { limit: u64, actual: u64 },
+    /// Checked unsigned integer arithmetic overflowed `u64`.
+    IntegerOverflow,
+    /// Caller-supplied output buffer is smaller than required.
+    BufferTooSmall { needed: u64, capacity: u64 },
+    /// Invalid input parameter supplied to a writer (`VpkWriter`, `WadWriter`, `PakWriter`).
+    InvalidWriterInput,
+    /// Requested entry or lump was not found.
+    NotFound,
+}
+
+// ---------------------------------------------------------------------------
+// Defensive Limits
+// ---------------------------------------------------------------------------
+
+/// Configurable defensive limits enforced by all VPK, WAD, and PAK parsers.
+@derive(Copy, Eq, Show)
+pub struct ArchiveLimits {
+    /// Maximum total input slice length in bytes.
+    pub max_input_bytes: u64 = DEFAULT_MAX_INPUT_BYTES
+    /// Maximum number of directory entries or lumps allowed.
+    pub max_entries: u64 = DEFAULT_MAX_ENTRIES
+    /// Maximum byte size of any single entry or lump payload.
+    pub max_entry_bytes: u64 = DEFAULT_MAX_ENTRY_BYTES
+    /// Maximum composed path length in bytes (VPK).
+    pub max_path_bytes: u64 = DEFAULT_MAX_PATH_BYTES
+    /// Maximum inline preload length in bytes (VPK, capped at 65,535).
+    pub max_preload_bytes: u64 = DEFAULT_MAX_PRELOAD_BYTES
+    /// Maximum number of VPK v2 archive MD5 chunk entries.
+    pub max_archive_md5_entries: u64 = DEFAULT_MAX_ARCHIVE_MD5_ENTRIES
+}
+
+/// Returns the default `ArchiveLimits` suitable for general game assets.
+pub fn ArchiveLimits.default() -> ArchiveLimits {
+    ArchiveLimits {}
+}
+
+/// Returns tighter `ArchiveLimits` suitable for untrusted / web inputs.
+pub fn ArchiveLimits.strict() -> ArchiveLimits {
+    ArchiveLimits {
+        max_input_bytes: 67_108_864u64,
+        max_entries: 65_536u64,
+        max_entry_bytes: 33_554_432u64,
+        max_path_bytes: 512u64,
+        max_preload_bytes: 16_384u64,
+        max_archive_md5_entries: 65_536u64,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Checked Arithmetic & Little-Endian Helpers
+// ---------------------------------------------------------------------------
+
+/// Checked unsigned addition returning `.IntegerOverflow` on overflow.
+@inline(always)
+pub fn checked_add_u64(a: u64, b: u64) -> u64 fails { ArchiveError } {
+    if a > std.u64.MAX - b {
+        fail .IntegerOverflow
+    }
+    a + b
+}
+
+/// Checked unsigned multiplication returning `.IntegerOverflow` on overflow.
+@inline(always)
+pub fn checked_mul_u64(a: u64, b: u64) -> u64 fails { ArchiveError } {
+    if a != 0u64 && b > std.u64.MAX / a {
+        fail .IntegerOverflow
+    }
+    a * b
+}
+
+/// Bounds-checked `u16` little-endian read at `off`.
+@inline(always)
+pub fn read_u16_le(data: [u8], off: u64) -> u16 fails { ArchiveError } {
+    let end: u64 = checked_add_u64(off, 2u64)?
+    if end > data.len() {
+        fail .Truncated { needed: end, available: data.len() }
+    }
+    std.bytes.load_u16_le(data, off)
+}
+
+/// Bounds-checked `u32` little-endian read at `off`.
+@inline(always)
+pub fn read_u32_le(data: [u8], off: u64) -> u32 fails { ArchiveError } {
+    let end: u64 = checked_add_u64(off, 4u64)?
+    if end > data.len() {
+        fail .Truncated { needed: end, available: data.len() }
+    }
+    std.bytes.load_u32_le(data, off)
+}
+
+/// Checks that `[off .. off + len)` lies within `[0 .. limit_end)`.
+@inline(always)
+pub fn check_range(off: u64, len: u64, limit_end: u64) -> u64 fails { ArchiveError } {
+    let end: u64 = checked_add_u64(off, len)?
+    if end > limit_end {
+        fail .EntryOutOfBounds { offset: off, len, available: limit_end }
+    }
+    end
+}
+
+// ---------------------------------------------------------------------------
+// CRC-32 IEEE Helpers (Hardware PCLMULQDQ on Native, 4-Way Slicing on WASM32)
+// ---------------------------------------------------------------------------
+
+/// Computes IEEE 802.3 CRC-32 (`0xEDB88320`, reflected) of `data`.
+@inline(always)
+pub fn crc32_ieee(data: [u8]) -> u32 {
+    std.hash.crc32(data)
+}
+
+/// Continues an IEEE 802.3 CRC-32 computation across a second slice.
+@inline(always)
+pub fn crc32_ieee_update(crc: u32, data: [u8]) -> u32 {
+    std.hash.crc32_from(crc, data)
+}
+
+/// Computes IEEE 802.3 CRC-32 across `head` immediately followed by `tail` without copying.
+@inline(always)
+pub fn crc32_ieee_two(head: [u8], tail: [u8]) -> u32 {
+    let c: u32 = if head.len() == 0u64 { 0u32 } else { std.hash.crc32(head) }
+    if tail.len() == 0u64 { c } else { std.hash.crc32_from(c, tail) }
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Alloc Byte Copy & Path Safety Validation
+// ---------------------------------------------------------------------------
+
+/// Copies `src` into `dst[dst_off .. dst_off + src.len()]`.
+@inline
+pub fn copy_into_slice(mut dst: [u8], dst_off: u64, src: [u8]) fails { ArchiveError } {
+    let end: u64 = checked_add_u64(dst_off, src.len())?
+    if end > dst.len() {
+        fail .BufferTooSmall { needed: end, capacity: dst.len() }
+    }
+    let i: u64 = 0u64
+    let n: u64 = src.len()
+    while i < n {
+        dst[dst_off + i] = src[i]
+        i += 1u64
+    }
+}
+
+/// Returns `true` if `b` is an ASCII letter (`A-Z` or `a-z`).
+@inline(always)
+priv fn is_ascii_alpha(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+}
+
+/// Converts an ASCII byte to lowercase.
+@inline(always)
+pub fn ascii_lower(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+/// Case-insensitive ASCII equality between two byte slices.
+pub fn bytes_eq_ignore_ascii_case(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    let n: u64 = a.len()
+    while i < n {
+        if ascii_lower(a[i]) != ascii_lower(b[i]) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Returns `true` if a raw relative archive path is unsafe:
+/// empty, contains NUL or backslash `\`, starts with `/`, has a Windows drive prefix
+/// (`C:`), or contains any `..` path segment.
+pub fn is_unsafe_path_bytes(path: [u8]) -> bool {
+    let n: u64 = path.len()
+    if n == 0u64 {
+        return true
+    }
+    if path[0u64] == 47u8 {
+        return true
+    }
+    if n >= 2u64 && path[1u64] == 58u8 && is_ascii_alpha(path[0u64]) {
+        return true
+    }
+    let seg_start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= n {
+        if i == n || path[i] == 47u8 {
+            let seg_len: u64 = i - seg_start
+            if seg_len == 2u64
+                && path[seg_start] == 46u8
+                && path[seg_start + 1u64] == 46u8
+            {
+                return true
+            }
+            seg_start = i + 1u64
+        } else {
+            let b: u8 = path[i]
+            if b == 0u8 || b == 92u8 {
+                return true
+            }
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Validates a VPK component triple `(dir, name, ext)` zero-alloc without assembling
+/// a temporary string. Matches `is_unsafe_path_bytes` on the composed `dir/name.ext`.
+pub fn is_unsafe_vpk_triple(dir: [u8], name: [u8], ext: [u8]) -> bool {
+    let dlen: u64 = dir.len()
+    let nlen: u64 = name.len()
+    let elen: u64 = ext.len()
+    // Composed path cannot be empty (name empty AND ext empty -> empty or trailing slash).
+    if nlen == 0u64 && elen == 0u64 {
+        return true
+    }
+    // Check leading `/` or Windows drive prefix on the first non-empty part.
+    if dlen > 0u64 {
+        if dir[0u64] == 47u8 {
+            return true
+        }
+        if dlen >= 2u64 && dir[1u64] == 58u8 && is_ascii_alpha(dir[0u64]) {
+            return true
+        }
+        if dlen == 1u64 && is_ascii_alpha(dir[0u64]) && nlen >= 1u64 && name[0u64] == 58u8 {
+            return true
+        }
+    } else if nlen > 0u64 {
+        if name[0u64] == 47u8 {
+            return true
+        }
+        if nlen >= 2u64 && name[1u64] == 58u8 && is_ascii_alpha(name[0u64]) {
+            return true
+        }
+        if nlen == 1u64 && is_ascii_alpha(name[0u64]) && elen >= 1u64 && ext[0u64] == 58u8 {
+            return true
+        }
+    } else if elen > 0u64 {
+        // Starts with '.' from empty name + non-empty ext; cannot start with '/' or 'C:'.
+        if ext[0u64] == 47u8 {
+            return true
+        }
+    }
+
+    // Check `dir` segments for `\0`, `\`, or `..`.
+    if dlen > 0u64 {
+        let seg_start: u64 = 0u64
+        let i: u64 = 0u64
+        while i <= dlen {
+            if i == dlen || dir[i] == 47u8 {
+                let seg_len: u64 = i - seg_start
+                if seg_len == 2u64
+                    && dir[seg_start] == 46u8
+                    && dir[seg_start + 1u64] == 46u8
+                {
+                    return true
+                }
+                seg_start = i + 1u64
+            } else {
+                let b: u8 = dir[i]
+                if b == 0u8 || b == 92u8 {
+                    return true
+                }
+            }
+            i += 1u64
+        }
+    }
+
+    // Check `name` + optional `.` + `ext` for `\0`, `\`, or any `..` segment.
+    let seg_is_dotdot: u8 = 0u8 // 0=start, 1='.', 2='..', 3=other
+    let j: u64 = 0u64
+    while j < nlen {
+        let b: u8 = name[j]
+        if b == 0u8 || b == 92u8 {
+            return true
+        }
+        if b == 47u8 {
+            if seg_is_dotdot == 2u8 {
+                return true
+            }
+            seg_is_dotdot = 0u8
+        } else if b == 46u8 {
+            seg_is_dotdot = if seg_is_dotdot == 0u8 {
+                1u8
+            } else if seg_is_dotdot == 1u8 {
+                2u8
+            } else {
+                3u8
+            }
+        } else {
+            seg_is_dotdot = 3u8
+        }
+        j += 1u64
+    }
+    if elen > 0u64 {
+        // Virtual '.' separator between name and ext
+        seg_is_dotdot = if seg_is_dotdot == 0u8 {
+            1u8
+        } else if seg_is_dotdot == 1u8 {
+            2u8
+        } else {
+            3u8
+        }
+        let k: u64 = 0u64
+        while k < elen {
+            let b: u8 = ext[k]
+            if b == 0u8 || b == 92u8 {
+                return true
+            }
+            if b == 47u8 {
+                if seg_is_dotdot == 2u8 {
+                    return true
+                }
+                seg_is_dotdot = 0u8
+            } else if b == 46u8 {
+                seg_is_dotdot = if seg_is_dotdot == 0u8 {
+                    1u8
+                } else if seg_is_dotdot == 1u8 {
+                    2u8
+                } else {
+                    3u8
+                }
+            } else {
+                seg_is_dotdot = 3u8
+            }
+            k += 1u64
+        }
+    }
+    seg_is_dotdot == 2u8
+}

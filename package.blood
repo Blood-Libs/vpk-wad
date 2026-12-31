@@ -1,0 +1,12 @@
+/// Pure Blood game asset archive codec: Valve VPK v1 & v2 (Source / Source 2 Engine),
+/// id Tech Doom WAD (IWAD / PWAD), and Quake PAK (`PACK`), with zero-allocation
+/// iterators (`VpkEntryIter`, `WadLumpIter`, `PakEntryIter`), CRC-32 IEEE verification,
+/// VPK v2 MD5/signature section parsing, and canonical round-trip writers.
+/// Zero capabilities (`caps: []`), zero `unsafe`, zero external dependencies,
+/// compatible with native LLVM, BIR VM, and freestanding `wasm32-unknown-unknown`.
+Package {
+    name: "vpk_wad"
+    version: "0.1.0"
+    src: "."
+    caps: []
+}

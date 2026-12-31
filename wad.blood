@@ -1,0 +1,421 @@
+/// id Tech Doom WAD (`IWAD` / `PWAD`) zero-allocation parser, iterator, case-insensitive
+/// lump lookup, and round-trip writer.
+namespace vpk_wad
+
+/// Little-endian magic `"IWAD"` (`0x44415749`).
+pub const WAD_MAGIC_IWAD: u32 = 0x4441_5749u32
+/// Little-endian magic `"PWAD"` (`0x44415750`).
+pub const WAD_MAGIC_PWAD: u32 = 0x4441_5750u32
+/// Fixed WAD header size in bytes.
+pub const WAD_HEADER_SIZE: u64 = 12u64
+/// Fixed WAD directory entry (lump descriptor) size in bytes.
+pub const WAD_DIR_ENTRY_SIZE: u64 = 16u64
+/// Maximum length of a WAD lump name in bytes.
+pub const WAD_MAX_NAME_LEN: u64 = 8u64
+
+/// Doom WAD container kind (`IWAD` internal master archive vs `PWAD` patch archive).
+@derive(Copy, Eq, Show)
+pub enum WadKind {
+    /// Internal WAD (`"IWAD"`).
+    Iwad,
+    /// Patch WAD (`"PWAD"`).
+    Pwad,
+}
+
+/// Parsed 12-byte Doom WAD header.
+@derive(Copy, Eq, Show)
+pub struct WadHeader {
+    /// Container kind (`Iwad` or `Pwad`).
+    pub kind: WadKind
+    /// Number of lump directory entries.
+    pub num_lumps: u32
+    /// Byte offset of the 16-byte-per-lump directory table.
+    pub info_table_offset: u32
+}
+
+/// Parsed 16-byte Doom WAD lump descriptor (zero-copy handle, 24 bytes `Copy`).
+@derive(Copy, Eq, Show)
+pub struct WadLump {
+    /// Zero-based index in the WAD directory.
+    pub index: u32
+    /// Byte offset of the lump's payload inside the WAD buffer.
+    pub file_pos: u32
+    /// Byte length of the lump's payload (`0` for virtual markers like `E1M1`, `S_START`).
+    pub size: u32
+    /// Byte offset of the 8-byte NUL-padded lump name inside the WAD buffer.
+    pub name_offset: u64
+    /// Trimmed byte length of the lump name before the first NUL (`0..=8`).
+    pub name_len: u8
+}
+
+/// Returns `true` when this lump is a 0-byte marker (e.g. `E1M1`, `F_START`, `S_END`).
+@inline(always)
+pub fn WadLump.is_marker(l: WadLump) -> bool {
+    l.size == 0u32
+}
+
+/// Returns the trimmed lump name bytes zero-copy from `archive`.
+@inline(always)
+pub fn WadLump.name_bytes(l: WadLump, archive: [u8]) -> [u8] {
+    let start: u64 = l.name_offset
+    let end: u64 = start + l.name_len.to_u64()
+    if end <= archive.len() {
+        archive[start..end]
+    } else {
+        archive[0u64..0u64]
+    }
+}
+
+/// Copies the trimmed lump name into `dst`, returning the byte count written (zero-alloc).
+pub fn WadLump.write_name_into(l: WadLump, archive: [u8], mut dst: [u8]) -> u64 fails { ArchiveError } {
+    let nb: [u8] = l.name_bytes(archive)
+    copy_into_slice(mut dst, 0u64, nb)?
+    nb.len()
+}
+
+/// Returns the lump name as an owned UTF-8 `str`.
+pub fn WadLump.name_str(l: WadLump, archive: [u8]) -> str fails { ArchiveError } {
+    let nb: [u8] = l.name_bytes(archive)
+    std.text.from_utf8_slice(nb) catch {
+        std.Malformed { .. } => fail .InvalidUtf8,
+    }
+}
+
+/// Case-insensitive ASCII match of the lump name against `query` (zero-alloc).
+pub fn WadLump.name_matches_ignore_case(l: WadLump, archive: [u8], query: str) -> bool {
+    let nb: [u8] = l.name_bytes(archive)
+    if nb.len() != query.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    let n: u64 = nb.len()
+    while i < n {
+        if ascii_lower(nb[i]) != ascii_lower(query.byte(i)) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Returns a zero-copy byte slice of the lump payload from `archive`.
+pub fn WadLump.data_slice(l: WadLump, archive: [u8]) -> [u8] fails { ArchiveError } {
+    let sz: u64 = l.size.to_u64()
+    if sz == 0u64 {
+        return archive[0u64..0u64]
+    }
+    let start: u64 = l.file_pos.to_u64()
+    let end: u64 = check_range(start, sz, archive.len())?
+    archive[start..end]
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Alloc Iterator (`WadLumpIter`)
+// ---------------------------------------------------------------------------
+
+/// Zero-allocation iterator yielding every `WadLump` in directory order.
+@derive(Copy, Eq, Show)
+pub struct WadLumpIter {
+    priv dir_offset: u64
+    priv next_idx: u64
+    priv count: u64
+    priv max_entry_bytes: u64
+}
+
+/// Parses one directory entry at `index` inside a validated WAD directory.
+priv fn parse_wad_lump_at(
+    archive: [u8],
+    dir_offset: u64,
+    index: u64,
+    max_entry_bytes: u64,
+) -> WadLump fails { ArchiveError } {
+    let entry_off: u64 = checked_add_u64(dir_offset, checked_mul_u64(index, WAD_DIR_ENTRY_SIZE)?)?
+    let entry_end: u64 = checked_add_u64(entry_off, WAD_DIR_ENTRY_SIZE)?
+    if entry_end > archive.len() {
+        fail .Truncated { needed: entry_end, available: archive.len() }
+    }
+    let file_pos: u32 = std.bytes.load_u32_le(archive, entry_off)
+    let size: u32 = std.bytes.load_u32_le(archive, entry_off + 4u64)
+    let sz64: u64 = size.to_u64()
+    if sz64 > max_entry_bytes {
+        fail .LimitExceeded { limit: max_entry_bytes, actual: sz64 }
+    }
+    if sz64 > 0u64 {
+        let _ = check_range(file_pos.to_u64(), sz64, archive.len())?
+    }
+    let name_off: u64 = entry_off + 8u64
+    let nul_pos: u64 = std.bytes.find_byte(archive, name_off, name_off + WAD_MAX_NAME_LEN, 0u8)
+    let name_len: u8 = (nul_pos - name_off).to_u8()
+    WadLump {
+        index: index.to_u32(),
+        file_pos,
+        size,
+        name_offset: name_off,
+        name_len,
+    }
+}
+
+/// Advances the iterator and returns the next `WadLump` (zero heap allocations).
+pub fn WadLumpIter.next(mut it: WadLumpIter, archive: [u8]) -> Option<WadLump> fails { ArchiveError } {
+    if it.next_idx >= it.count {
+        return .None
+    }
+    let lump: WadLump = parse_wad_lump_at(archive, it.dir_offset, it.next_idx, it.max_entry_bytes)?
+    it.next_idx += 1u64
+    .Some(lump)
+}
+
+/// Returns the number of lumps not yet yielded.
+@inline(always)
+pub fn WadLumpIter.remaining(it: WadLumpIter) -> u64 {
+    if it.next_idx >= it.count { 0u64 } else { it.count - it.next_idx }
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Alloc View (`WadView`)
+// ---------------------------------------------------------------------------
+
+/// Validated zero-allocation view over a Doom `IWAD` or `PWAD` buffer.
+@derive(Copy, Eq, Show)
+pub struct WadView {
+    /// Parsed 12-byte WAD header.
+    pub header: WadHeader
+    priv max_entry_bytes: u64
+}
+
+/// Parses and validates a Doom WAD header and directory bounds with default limits.
+pub fn WadView.parse(data: [u8]) -> WadView fails { ArchiveError } {
+    WadView.parse_with_limits(data, ArchiveLimits.default())?
+}
+
+/// Parses and validates a Doom WAD header and directory bounds under `limits`.
+pub fn WadView.parse_with_limits(data: [u8], limits: ArchiveLimits) -> WadView fails { ArchiveError } {
+    if data.len() > limits.max_input_bytes {
+        fail .LimitExceeded { limit: limits.max_input_bytes, actual: data.len() }
+    }
+    if data.len() < WAD_HEADER_SIZE {
+        fail .Truncated { needed: WAD_HEADER_SIZE, available: data.len() }
+    }
+    let magic: u32 = std.bytes.load_u32_le(data, 0u64)
+    let kind: WadKind = if magic == WAD_MAGIC_IWAD {
+        .Iwad
+    } else if magic == WAD_MAGIC_PWAD {
+        .Pwad
+    } else {
+        fail .InvalidMagic { expected: WAD_MAGIC_IWAD, actual: magic }
+    }
+    let num_lumps: u32 = std.bytes.load_u32_le(data, 4u64)
+    let info_table_offset: u32 = std.bytes.load_u32_le(data, 8u64)
+
+    let count: u64 = num_lumps.to_u64()
+    if count > limits.max_entries {
+        fail .LimitExceeded { limit: limits.max_entries, actual: count }
+    }
+    let dir_bytes: u64 = checked_mul_u64(count, WAD_DIR_ENTRY_SIZE)?
+    let dir_off: u64 = info_table_offset.to_u64()
+    if count > 0u64 && dir_off < WAD_HEADER_SIZE {
+        fail .MalformedHeader
+    }
+    let dir_end: u64 = checked_add_u64(dir_off, dir_bytes)?
+    if dir_end > data.len() {
+        fail .Truncated { needed: dir_end, available: data.len() }
+    }
+
+    WadView {
+        header: WadHeader { kind, num_lumps, info_table_offset },
+        max_entry_bytes: limits.max_entry_bytes,
+    }
+}
+
+/// Returns the WAD container kind (`Iwad` or `Pwad`).
+@inline(always)
+pub fn WadView.kind(v: WadView) -> WadKind {
+    v.header.kind
+}
+
+/// Returns the total lump count.
+@inline(always)
+pub fn WadView.len(v: WadView) -> u64 {
+    v.header.num_lumps.to_u64()
+}
+
+/// Returns `true` if the WAD contains zero lumps.
+@inline(always)
+pub fn WadView.is_empty(v: WadView) -> bool {
+    v.header.num_lumps == 0u32
+}
+
+/// Returns a zero-allocation `WadLumpIter` over all lumps.
+@inline(always)
+pub fn WadView.lumps(v: WadView) -> WadLumpIter {
+    WadLumpIter {
+        dir_offset: v.header.info_table_offset.to_u64(),
+        next_idx: 0u64,
+        count: v.header.num_lumps.to_u64(),
+        max_entry_bytes: v.max_entry_bytes,
+    }
+}
+
+/// Random-access lookup by directory index (`0..len`, zero-alloc).
+pub fn WadView.get_at(v: WadView, data: [u8], index: u64) -> Option<WadLump> fails { ArchiveError } {
+    if index >= v.header.num_lumps.to_u64() {
+        return .None
+    }
+    .Some(parse_wad_lump_at(data, v.header.info_table_offset.to_u64(), index, v.max_entry_bytes)?)
+}
+
+/// Case-insensitive ASCII lookup for the first lump matching `name` (zero-alloc).
+pub fn WadView.find(v: WadView, data: [u8], name: str) -> Option<WadLump> fails { ArchiveError } {
+    v.find_from(data, 0u64, name)?
+}
+
+/// Case-insensitive ASCII lookup starting at directory index `start_index` (useful for
+/// Doom map sub-lumps such as `THINGS` or `LINEDEFS` following `E1M1` / `MAP01`).
+pub fn WadView.find_from(
+    v: WadView,
+    data: [u8],
+    start_index: u64,
+    name: str,
+) -> Option<WadLump> fails { ArchiveError } {
+    let count: u64 = v.header.num_lumps.to_u64()
+    let dir_off: u64 = v.header.info_table_offset.to_u64()
+    let i: u64 = start_index
+    while i < count {
+        let lump: WadLump = parse_wad_lump_at(data, dir_off, i, v.max_entry_bytes)?
+        if lump.name_matches_ignore_case(data, name) {
+            return .Some(lump)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Counts how many lumps match `name` case-insensitively (zero-alloc).
+pub fn WadView.count_named(v: WadView, data: [u8], name: str) -> u64 fails { ArchiveError } {
+    let count: u64 = v.header.num_lumps.to_u64()
+    let dir_off: u64 = v.header.info_table_offset.to_u64()
+    let hits: u64 = 0u64
+    let i: u64 = 0u64
+    while i < count {
+        let lump: WadLump = parse_wad_lump_at(data, dir_off, i, v.max_entry_bytes)?
+        if lump.name_matches_ignore_case(data, name) {
+            hits += 1u64
+        }
+        i += 1u64
+    }
+    hits
+}
+
+// ---------------------------------------------------------------------------
+// Canonical Doom WAD Writer (`WadWriter`)
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+priv struct WadPendingLump {
+    name: [u8; 8]
+    file_pos: u32
+    size: u32
+}
+
+/// Canonical Doom `IWAD` / `PWAD` archive writer supporting markers and raw lumps.
+pub struct WadWriter {
+    priv kind: WadKind
+    priv payload: std.bytes.Bytes
+    priv lumps: Vec<WadPendingLump>
+}
+
+/// Creates a new `WadWriter` with the specified `WadKind`.
+pub fn WadWriter.new(kind: WadKind) -> WadWriter {
+    let payload: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64)
+    // Reserve 12-byte header placeholder
+    payload.push_u32_le(if kind == .Iwad { WAD_MAGIC_IWAD } else { WAD_MAGIC_PWAD })
+    payload.push_u32_le(0u32)
+    payload.push_u32_le(WAD_HEADER_SIZE.to_u32())
+    WadWriter { kind, payload, lumps: Vec.new() }
+}
+
+/// Creates a new `IWAD` writer.
+pub fn WadWriter.iwad() -> WadWriter {
+    WadWriter.new(.Iwad)
+}
+
+/// Creates a new `PWAD` writer.
+pub fn WadWriter.pwad() -> WadWriter {
+    WadWriter.new(.Pwad)
+}
+
+/// Validates and packs a 1..=8 byte ASCII lump name into a NUL-padded `[u8; 8]`.
+priv fn pack_wad_name(name: str) -> [u8; 8] fails { ArchiveError } {
+    let n: u64 = name.len()
+    if n == 0u64 || n > WAD_MAX_NAME_LEN {
+        fail .InvalidWriterInput
+    }
+    let out: [u8; 8] = [0u8; 8]
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = name.byte(i)
+        if b == 0u8 || b >= 128u8 {
+            fail .InvalidWriterInput
+        }
+        out[i] = b
+        i += 1u64
+    }
+    out
+}
+
+/// Appends a 0-byte virtual marker lump (such as `"E1M1"`, `"S_START"`, `"F_END"`).
+pub fn WadWriter.add_marker(mut w: WadWriter, name: str) fails { ArchiveError } {
+    let packed: [u8; 8] = pack_wad_name(name)?
+    let pos: u64 = w.payload.len()
+    if pos > std.u32.MAX.to_u64() {
+        fail .IntegerOverflow
+    }
+    w.lumps.push(WadPendingLump { name: packed, file_pos: pos.to_u32(), size: 0u32 })
+}
+
+/// Appends a lump with `name` (1..=8 ASCII bytes) and payload `data`.
+pub fn WadWriter.add_lump(mut w: WadWriter, name: str, data: [u8]) fails { ArchiveError } {
+    let packed: [u8; 8] = pack_wad_name(name)?
+    let pos: u64 = w.payload.len()
+    let end: u64 = checked_add_u64(pos, data.len())?
+    if end > std.u32.MAX.to_u64() {
+        fail .IntegerOverflow
+    }
+    w.payload.push_bytes(data)
+    w.lumps.push(WadPendingLump {
+        name: packed,
+        file_pos: pos.to_u32(),
+        size: data.len().to_u32(),
+    })
+}
+
+/// Returns the number of lumps staged so far.
+@inline(always)
+pub fn WadWriter.len(w: WadWriter) -> u64 {
+    w.lumps.len()
+}
+
+/// Finalizes the WAD container (patches header + appends 16-byte directory table).
+pub fn WadWriter.finish(move w: WadWriter) -> Vec<u8> fails { ArchiveError } {
+    let dir_off: u64 = w.payload.len()
+    let n_lumps: u64 = w.lumps.len()
+    if dir_off > std.u32.MAX.to_u64() || n_lumps > std.u32.MAX.to_u64() {
+        fail .IntegerOverflow
+    }
+
+    let i: u64 = 0u64
+    while i < n_lumps {
+        let entry: WadPendingLump = w.lumps[i]
+        w.payload.push_u32_le(entry.file_pos)
+        w.payload.push_u32_le(entry.size)
+        w.payload.push_bytes(entry.name)
+        i += 1u64
+    }
+
+    let out: Vec<u8> = std.bytes.Bytes.into_vec(move w.payload)
+    let hdr_slice: [u8] = out.items.slice_u8_mut(0u64, WAD_HEADER_SIZE)
+    std.bytes.store_u32_le_slice(mut hdr_slice, 0u64, if w.kind == .Iwad { WAD_MAGIC_IWAD } else { WAD_MAGIC_PWAD })
+    std.bytes.store_u32_le_slice(mut hdr_slice, 4u64, n_lumps.to_u32())
+    std.bytes.store_u32_le_slice(mut hdr_slice, 8u64, dir_off.to_u32())
+    out
+}

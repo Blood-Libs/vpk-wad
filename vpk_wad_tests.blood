@@ -1,0 +1,897 @@
+/// Comprehensive unit & interoperability tests for Valve VPK v1/v2, Doom WAD (IWAD/PWAD),
+/// Quake PAK (`PACK`), CRC-32 IEEE, RFC 1321 MD5, defensive limits, and writers.
+namespace vpk_wad
+
+priv fn hex_to_bytes16(hex: str) -> [u8; 16] {
+    let out: [u8; 16] = [0u8; 16]
+    let i: u64 = 0u64
+    while i < 16u64 {
+        let hi: u8 = hex_nibble(hex.byte(i * 2u64))
+        let lo: u8 = hex_nibble(hex.byte(i * 2u64 + 1u64))
+        out[i] = (hi << 4u8) | lo
+        i += 1u64
+    }
+    out
+}
+
+priv fn hex_nibble(b: u8) -> u8 {
+    if b >= 48u8 && b <= 57u8 {
+        b - 48u8
+    } else if b >= 97u8 && b <= 102u8 {
+        b - 87u8
+    } else if b >= 65u8 && b <= 70u8 {
+        b - 55u8
+    } else {
+        0u8
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 1. CRC-32 IEEE & RFC 1321 MD5 Known Vectors
+// ---------------------------------------------------------------------------
+
+test "crc32_ieee_standard_and_split_vectors" {
+    assert crc32_ieee([]) == 0u32
+    assert crc32_ieee(std.bytes.of_str("123456789").view_of()) == 0xcbf4_3926u32
+    assert crc32_ieee(
+        std.bytes.of_str("The quick brown fox jumps over the lazy dog").view_of(),
+    ) == 0x414f_a339u32
+
+    let part_a: Vec<u8> = std.bytes.of_str("The quick brown fox ")
+    let part_b: Vec<u8> = std.bytes.of_str("jumps over the lazy dog")
+    assert crc32_ieee_two(part_a.view_of(), part_b.view_of()) == 0x414f_a339u32
+    assert crc32_ieee_two([], part_b.view_of()) == crc32_ieee(part_b.view_of())
+    assert crc32_ieee_two(part_a.view_of(), []) == crc32_ieee(part_a.view_of())
+}
+
+test "md5_rfc1321_standard_test_vectors" {
+    assert md5_eq(md5([]), hex_to_bytes16("d41d8cd98f00b204e9800998ecf8427e"))
+    assert md5_eq(md5(std.bytes.of_str("a").view_of()), hex_to_bytes16("0cc175b9c0f1b6a831c399e269772661"))
+    assert md5_eq(md5(std.bytes.of_str("abc").view_of()), hex_to_bytes16("900150983cd24fb0d6963f7d28e17f72"))
+    assert md5_eq(
+        md5(std.bytes.of_str("message digest").view_of()),
+        hex_to_bytes16("f96b697d7cb7938d525a2f31aaf161d0"),
+    )
+    assert md5_eq(
+        md5(std.bytes.of_str("abcdefghijklmnopqrstuvwxyz").view_of()),
+        hex_to_bytes16("c3fcd3d76192e4007dfb496cca67e13b"),
+    )
+    assert md5_eq(
+        md5(std.bytes.of_str("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789").view_of()),
+        hex_to_bytes16("d174ab98d277d9f5a5611c2c9f419d9f"),
+    )
+
+    // Streaming update across 64-byte boundary must match one-shot MD5.
+    let h: Md5 = Md5.new()
+    h.update(std.bytes.of_str("ABCDEFGHIJKLMNOPQRSTUVWXYZ").view_of())
+    h.update(std.bytes.of_str("abcdefghijklmnopqrstuvwxyz").view_of())
+    h.update(std.bytes.of_str("0123456789").view_of())
+    assert md5_eq(h.finalize(), hex_to_bytes16("d174ab98d277d9f5a5611c2c9f419d9f"))
+}
+
+// ---------------------------------------------------------------------------
+// 2. Valve VPK v1 & v2 Core Round-Trip & Sections
+// ---------------------------------------------------------------------------
+
+test "vpk_v1_write_parse_and_embedded_extract" {
+    let w: VpkWriter = VpkWriter.v1()
+    let mat_body: Vec<u8> = std.bytes.of_str("\"LightmappedGeneric\" { \"$$basetexture\" \"brick/wall01\" }\n")
+    let lua_body: Vec<u8> = std.bytes.of_str("print('hello from source')\n")
+    let cfg_body: Vec<u8> = std.bytes.of_str("sv_cheats 0\nmp_timelimit 30\n")
+    let lic_body: Vec<u8> = std.bytes.of_str("MIT License text")
+
+    w.add_file("materials/brick/wall01.vmt", mat_body.view_of())?
+    w.add_file("scripts/init.lua", lua_body.view_of())?
+    w.add_file("server.cfg", cfg_body.view_of())?
+    w.add_file("LICENSE", lic_body.view_of())?
+    assert w.len() == 4u64
+
+    let raw: Vec<u8> = w.finish()?
+    let buf: [u8] = raw.view_of()
+
+    let view: VpkView = VpkView.parse(buf)?
+    assert view.version() == 1u32
+    assert view.header.header_size == 12u32
+    assert view.other_md5(buf)?.is_none()
+    assert view.signature_section(buf)?.is_none()
+    assert view.verify_v2_md5(buf)?.is_none()
+    assert view.archive_md5_entries().remaining() == 0u64
+
+    let arc: VpkArchive = VpkArchive.parse(buf)?
+    assert arc.version() == 1u32
+    assert arc.len() == 4u64
+    assert arc.contains("materials/brick/wall01.vmt")
+    assert arc.contains("scripts/init.lua")
+    assert arc.contains("server.cfg")
+    assert arc.contains("LICENSE")
+    assert !arc.contains("missing.txt")
+
+    let .Some(e1) = arc.get("materials/brick/wall01.vmt") else { assert false; return }
+    assert e1.is_embedded()
+    assert e1.total_size() == mat_body.len()
+    let got1: Vec<u8> = e1.read_embedded(buf, true)?
+    assert std.bytes.eq(got1.view_of(), mat_body.view_of())
+
+    let .Some(e4) = arc.get("LICENSE") else { assert false; return }
+    assert e4.ext_len == 0u16
+    assert e4.dir_len == 0u16
+    let got4: Vec<u8> = e4.read_embedded(buf, true)?
+    assert std.bytes.eq(got4.view_of(), lic_body.view_of())
+}
+
+test "vpk_v2_full_roundtrip_with_preload_md5_and_signature" {
+    let w: VpkWriter = VpkWriter.v2()
+    let p_pre_only: Vec<u8> = std.bytes.of_str("entirely preloaded inline")
+    let p_split: Vec<u8> = std.bytes.of_str("HEADER_16_BYTES|followed by embedded payload bytes in data section")
+    let p_emb_only: Vec<u8> = std.bytes.of_str("embedded only without preload bytes")
+    let p_empty: Vec<u8> = Vec.new()
+
+    w.add_file_with_preload("cfg/small.cfg", p_pre_only.view_of(), 64u16)?
+    w.add_file_with_preload("materials/tex/floor.vtf", p_split.view_of(), 16u16)?
+    w.add_file("models/props/crate.mdl", p_emb_only.view_of())?
+    w.add_file("empty.txt", p_empty.view_of())?
+
+    let chunk_md5: [u8; 16] = md5(std.bytes.of_str("external chunk 0").view_of())
+    w.add_archive_md5(VpkArchiveMd5Entry {
+        archive_index: 0u32,
+        starting_offset: 0u32,
+        count: 16u32,
+        md5: chunk_md5,
+    })?
+    let pk_bytes: Vec<u8> = std.bytes.of_str("TEST_PUBLIC_KEY_DER_BYTES_012345")
+    let sig_bytes: Vec<u8> = std.bytes.of_str("TEST_RSA_SIGNATURE_BYTES_ABCDEF0123456789")
+    w.set_signature(pk_bytes.view_of(), sig_bytes.view_of())?
+
+    let raw: Vec<u8> = w.finish()?
+    let buf: [u8] = raw.view_of()
+
+    let view: VpkView = VpkView.parse(buf)?
+    assert view.version() == 2u32
+    assert view.header.header_size == 28u32
+    assert view.header.archive_md5_section_size == 28u32
+    assert view.header.other_md5_section_size == 48u32
+    assert view.header.signature_section_size == (8u64 + pk_bytes.len() + sig_bytes.len()).to_u32()
+
+    // Verify all 3 VPK v2 MD5 digests
+    let .Some(ver) = view.verify_v2_md5(buf)? else { assert false; return }
+    assert ver.tree_md5_ok
+    assert ver.archive_md5_ok
+    assert ver.whole_file_md5_ok
+    assert ver.is_valid()
+
+    // Verify ArchiveMd5 iterator
+    let am_it: VpkArchiveMd5Iter = view.archive_md5_entries()
+    assert am_it.remaining() == 1u64
+    let .Some(am0) = am_it.next(buf)? else { assert false; return }
+    assert am0.archive_index == 0u32
+    assert am0.starting_offset == 0u32
+    assert am0.count == 16u32
+    assert md5_eq(am0.md5, chunk_md5)
+    assert am_it.next(buf)?.is_none()
+
+    // Verify SignatureSection zero-copy slices
+    let .Some(sig) = view.signature_section(buf)? else { assert false; return }
+    assert std.bytes.eq(sig.public_key_slice(buf), pk_bytes.view_of())
+    assert std.bytes.eq(sig.signature_slice(buf), sig_bytes.view_of())
+
+    // Verify preload + embedded assembly & CRC-32
+    let arc: VpkArchive = VpkArchive.parse(buf)?
+    assert arc.len() == 4u64
+    assert arc.archive_md5_entries().len() == 1u64
+    assert arc.other_md5().is_some()
+    assert arc.signature().is_some()
+
+    let .Some(es) = arc.get("materials/tex/floor.vtf") else { assert false; return }
+    assert es.preload_len == 16u16
+    assert es.entry_length == (p_split.len() - 16u64).to_u32()
+    assert std.bytes.eq(es.preload_slice(buf), p_split.view_of()[0u64..16u64])
+    assert std.bytes.eq(es.embedded_slice(buf)?, p_split.view_of()[16u64..p_split.len()])
+    let full_split: Vec<u8> = es.read_embedded(buf, true)?
+    assert std.bytes.eq(full_split.view_of(), p_split.view_of())
+
+    let .Some(ep) = arc.get("cfg/small.cfg") else { assert false; return }
+    assert ep.preload_len == p_pre_only.len().to_u16()
+    assert ep.entry_length == 0u32
+    let full_pre: Vec<u8> = ep.read_embedded(buf, true)?
+    assert std.bytes.eq(full_pre.view_of(), p_pre_only.view_of())
+
+    let .Some(ee) = arc.get("empty.txt") else { assert false; return }
+    assert ee.total_size() == 0u64
+    assert ee.read_embedded(buf, true)?.is_empty()
+}
+
+test "vpk_v2_detects_corrupted_crc32_and_md5" {
+    let w: VpkWriter = VpkWriter.v2()
+    let body: Vec<u8> = std.bytes.of_str("integrity checked payload bytes for vpk v2")
+    w.add_file_with_preload("data/check.bin", body.view_of(), 8u16)?
+    w.add_archive_md5(VpkArchiveMd5Entry {
+        archive_index: 1u32,
+        starting_offset: 64u32,
+        count: 128u32,
+        md5: md5(std.bytes.of_str("chunk").view_of()),
+    })?
+    let raw: Vec<u8> = w.finish()?
+
+    // 1. Corrupt one byte in embedded file data section
+    let mut_data: Vec<u8> = raw.clone()
+    let v0: VpkView = VpkView.parse(raw.view_of())?
+    let emb_pos: u64 = v0.header.data_offset() + 2u64
+    mut_data[emb_pos] = mut_data[emb_pos] ^ 0x55u8
+
+    let v1: VpkView = VpkView.parse(mut_data.view_of())?
+    let .Some(e1) = v1.find(mut_data.view_of(), "data/check.bin")? else { assert false; return }
+    let crc_res: Result<(), ArchiveError> = try e1.verify_crc32_embedded(mut_data.view_of())
+    assert crc_res is .Err(.CrcMismatch { .. })
+
+    let .Some(ver1) = v1.verify_v2_md5(mut_data.view_of())? else { assert false; return }
+    assert ver1.tree_md5_ok
+    assert ver1.archive_md5_ok
+    assert !ver1.whole_file_md5_ok
+    assert !ver1.is_valid()
+
+    // 2. Corrupt one byte in preload inside directory tree
+    let mut_tree: Vec<u8> = raw.clone()
+    let pre_pos: u64 = e1.preload_offset.to_u64()
+    mut_tree[pre_pos] = mut_tree[pre_pos] ^ 0x01u8
+    let v2: VpkView = VpkView.parse(mut_tree.view_of())?
+    let .Some(ver2) = v2.verify_v2_md5(mut_tree.view_of())? else { assert false; return }
+    assert !ver2.tree_md5_ok
+    assert !ver2.whole_file_md5_ok
+
+    // 3. Corrupt one byte in ArchiveMd5 section
+    let mut_am: Vec<u8> = raw.clone()
+    let am_pos: u64 = v0.header.archive_md5_offset() + 12u64
+    mut_am[am_pos] = mut_am[am_pos] ^ 0x80u8
+    let v3: VpkView = VpkView.parse(mut_am.view_of())?
+    let .Some(ver3) = v3.verify_v2_md5(mut_am.view_of())? else { assert false; return }
+    assert ver3.tree_md5_ok
+    assert !ver3.archive_md5_ok
+    assert !ver3.whole_file_md5_ok
+}
+
+test "vpk_v2_external_archive_preload_and_sibling_name" {
+    let ext_part: Vec<u8> = std.bytes.of_str("XXXXexternal-payload-bodyYYYY")
+    let preload: Vec<u8> = std.bytes.of_str("PRELOAD:")
+    let combined: std.bytes.Bytes = std.bytes.Bytes.new()
+    combined.push_bytes(preload.view_of())
+    combined.push_bytes(ext_part.view_of()[4u64..25u64])
+    let full_crc: u32 = crc32_ieee(combined.view_of())
+
+    let w: VpkWriter = VpkWriter.v2()
+    w.add_external_file(
+        "sound/ambient/wind.wav",
+        7u16,
+        4u32,
+        21u32,
+        full_crc,
+        preload.view_of(),
+    )?
+    let raw: Vec<u8> = w.finish()?
+
+    let v: VpkView = VpkView.parse(raw.view_of())?
+    let .Some(e) = v.find(raw.view_of(), "sound/ambient/wind.wav")? else { assert false; return }
+    assert !e.is_embedded()
+    assert e.archive_index == 7u16
+    assert e.total_size() == 29u64
+
+    let emb_res: Result<[u8], ArchiveError> = try e.embedded_slice(raw.view_of())
+    assert emb_res is .Err(.ExternalArchiveRequired { archive_index: 7u16 })
+
+    let out_buf: [u8; 64] = [0u8; 64]
+    let got: u64 = e.read_with_external_into(raw.view_of(), ext_part.view_of(), true, mut out_buf)?
+    assert got == combined.len()
+    assert std.bytes.eq(out_buf[0u64..got], combined.view_of())
+
+    assert sibling_archive_name("pak01_dir.vpk", 0u16) == .Some("pak01_000.vpk")
+    assert sibling_archive_name("pak01_dir.vpk", 7u16) == .Some("pak01_007.vpk")
+    assert sibling_archive_name("pak01_dir.vpk", 42u16) == .Some("pak01_042.vpk")
+    assert sibling_archive_name("pak01_dir.vpk", 123u16) == .Some("pak01_123.vpk")
+    assert sibling_archive_name("single.vpk", 7u16) == .None
+}
+
+test "vpk_root_extensionless_and_dotfile_wire_handling" {
+    let w: VpkWriter = VpkWriter.v1()
+    w.add_file("addon.json", std.bytes.of_str("{}").view_of())?
+    w.add_file("LICENSE", std.bytes.of_str("mit").view_of())?
+    w.add_file("docs/README", std.bytes.of_str("hello").view_of())?
+    w.add_file(".gitignore", std.bytes.of_str("*.tmp\n").view_of())?
+    let raw: Vec<u8> = w.finish()?
+
+    let arc: VpkArchive = VpkArchive.parse(raw.view_of())?
+    assert arc.len() == 4u64
+    let .Some(e_json) = arc.get("addon.json") else { assert false; return }
+    assert e_json.dir_len == 0u16
+    assert std.bytes.eq(e_json.ext_bytes(raw.view_of()), std.bytes.of_str("json").view_of())
+
+    let .Some(e_lic) = arc.get("LICENSE") else { assert false; return }
+    assert e_lic.dir_len == 0u16
+    assert e_lic.ext_len == 0u16
+
+    let .Some(e_readme) = arc.get("docs/README") else { assert false; return }
+    assert std.bytes.eq(e_readme.dir_bytes(raw.view_of()), std.bytes.of_str("docs").view_of())
+    assert e_readme.ext_len == 0u16
+
+    let .Some(e_dot) = arc.get(".gitignore") else { assert false; return }
+    assert std.bytes.eq(e_dot.read_embedded(raw.view_of(), true)?.view_of(), std.bytes.of_str("*.tmp\n").view_of())
+}
+
+test "vpk_empty_archive_and_zero_length_tree" {
+    let w1: VpkWriter = VpkWriter.v1()
+    let raw1: Vec<u8> = w1.finish()?
+    let a1: VpkArchive = VpkArchive.parse(raw1.view_of())?
+    assert a1.is_empty()
+
+    let w2: VpkWriter = VpkWriter.v2()
+    let raw2: Vec<u8> = w2.finish()?
+    let v2: VpkView = VpkView.parse(raw2.view_of())?
+    let .Some(ver) = v2.verify_v2_md5(raw2.view_of())? else { assert false; return }
+    assert ver.is_valid()
+    assert VpkArchive.parse(raw2.view_of())?.is_empty()
+
+    // Synthetic v1 with zero-length tree (tree_size == 0)
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_u32_le(VPK_MAGIC)
+    b.push_u32_le(1u32)
+    b.push_u32_le(0u32)
+    let zbuf: Vec<u8> = std.bytes.Bytes.into_vec(move b)
+    let vz: VpkView = VpkView.parse(zbuf.view_of())?
+    let it: VpkEntryIter = vz.entries()
+    assert it.next(zbuf.view_of())?.is_none()
+}
+
+test "vpk_duplicate_path_override_and_case_insensitive_find" {
+    // Hand-craft a v1 VPK containing two records for "a/dup.txt" with distinct lengths.
+    let tree: std.bytes.Bytes = std.bytes.Bytes.new()
+    tree.push_str("txt")
+    tree.push_byte(0u8)
+    tree.push_str("a")
+    tree.push_byte(0u8)
+    // First occurrence: "first" (offset 0, len 5)
+    tree.push_str("dup")
+    tree.push_byte(0u8)
+    tree.push_u32_le(crc32_ieee(std.bytes.of_str("first").view_of()))
+    tree.push_u16_le(0u16)
+    tree.push_u16_le(VPK_DIR_ARCHIVE_INDEX)
+    tree.push_u32_le(0u32)
+    tree.push_u32_le(5u32)
+    tree.push_u16_le(VPK_ENTRY_TERMINATOR)
+    // Second occurrence: "second" (offset 5, len 6)
+    tree.push_str("dup")
+    tree.push_byte(0u8)
+    tree.push_u32_le(crc32_ieee(std.bytes.of_str("second").view_of()))
+    tree.push_u16_le(0u16)
+    tree.push_u16_le(VPK_DIR_ARCHIVE_INDEX)
+    tree.push_u32_le(5u32)
+    tree.push_u32_le(6u32)
+    tree.push_u16_le(VPK_ENTRY_TERMINATOR)
+    tree.push_byte(0u8)
+    tree.push_byte(0u8)
+    tree.push_byte(0u8)
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_u32_le(VPK_MAGIC)
+    out.push_u32_le(1u32)
+    out.push_u32_le(tree.len().to_u32())
+    out.push_bytes(tree.view_of())
+    out.push_str("firstsecond")
+    let raw: Vec<u8> = std.bytes.Bytes.into_vec(move out)
+
+    let arc: VpkArchive = VpkArchive.parse(raw.view_of())?
+    assert arc.len() == 1u64
+    let .Some(e) = arc.get("a/dup.txt") else { assert false; return }
+    assert std.bytes.eq(e.read_embedded(raw.view_of(), true)?.view_of(), std.bytes.of_str("second").view_of())
+
+    let v: VpkView = VpkView.parse(raw.view_of())?
+    assert v.find_ignore_case(raw.view_of(), "A/DUP.TXT")?.is_some()
+}
+
+// ---------------------------------------------------------------------------
+// 3. Valve VPK Malformed, Unsafe Path, and Defensive Limit Tests
+// ---------------------------------------------------------------------------
+
+test "vpk_rejects_bad_magic_version_terminator_and_truncation" {
+    let r_short: Result<VpkView, ArchiveError> = try VpkView.parse([1u8, 2u8, 3u8])
+    assert r_short is .Err(.Truncated { .. })
+
+    let bad_magic: [u8; 12] = [0x01u8, 0x02u8, 0x03u8, 0x04u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let r_magic: Result<VpkView, ArchiveError> = try VpkView.parse(bad_magic)
+    assert r_magic is .Err(.InvalidMagic { .. })
+
+    // Unsupported version 3
+    let bv: std.bytes.Bytes = std.bytes.Bytes.new()
+    bv.push_u32_le(VPK_MAGIC)
+    bv.push_u32_le(3u32)
+    bv.push_u32_le(0u32)
+    let bv_vec: Vec<u8> = std.bytes.Bytes.into_vec(move bv)
+    let r_ver: Result<VpkView, ArchiveError> = try VpkView.parse(bv_vec.view_of())
+    assert r_ver is .Err(.UnsupportedVersion { version: 3u32 })
+
+    // Bad entry terminator 0xBEEF
+    let t: std.bytes.Bytes = std.bytes.Bytes.new()
+    t.push_str("txt")
+    t.push_byte(0u8)
+    t.push_str(" ")
+    t.push_byte(0u8)
+    t.push_str("readme")
+    t.push_byte(0u8)
+    t.push_u32_le(0u32)
+    t.push_u16_le(0u16)
+    t.push_u16_le(VPK_DIR_ARCHIVE_INDEX)
+    t.push_u32_le(0u32)
+    t.push_u32_le(0u32)
+    t.push_u16_le(0xbeefu16)
+    t.push_byte(0u8)
+    t.push_byte(0u8)
+    t.push_byte(0u8)
+
+    let bt: std.bytes.Bytes = std.bytes.Bytes.new()
+    bt.push_u32_le(VPK_MAGIC)
+    bt.push_u32_le(1u32)
+    bt.push_u32_le(t.len().to_u32())
+    bt.push_bytes(t.view_of())
+    let bt_vec: Vec<u8> = std.bytes.Bytes.into_vec(move bt)
+    let v_bt: VpkView = VpkView.parse(bt_vec.view_of())?
+    let it_bt: VpkEntryIter = v_bt.entries()
+    let r_term: Result<Option<VpkEntry>, ArchiveError> = try it_bt.next(bt_vec.view_of())
+    assert r_term is .Err(.InvalidTerminator { actual: 0xbeefu16 })
+}
+
+test "vpk_rejects_invalid_v2_section_sizes" {
+    // archive_md5_section_size not multiple of 28
+    let b1: std.bytes.Bytes = std.bytes.Bytes.new()
+    b1.push_u32_le(VPK_MAGIC)
+    b1.push_u32_le(2u32)
+    b1.push_u32_le(1u32)
+    b1.push_u32_le(0u32)
+    b1.push_u32_le(29u32)
+    b1.push_u32_le(0u32)
+    b1.push_u32_le(0u32)
+    b1.push_byte(0u8)
+    let v1: Vec<u8> = std.bytes.Bytes.into_vec(move b1)
+    let r1: Result<VpkView, ArchiveError> = try VpkView.parse(v1.view_of())
+    assert r1 is .Err(.InvalidSectionSize { section: SECTION_ARCHIVE_MD5, .. })
+
+    // other_md5_section_size = 32 (must be 0 or 48)
+    let b2: std.bytes.Bytes = std.bytes.Bytes.new()
+    b2.push_u32_le(VPK_MAGIC)
+    b2.push_u32_le(2u32)
+    b2.push_u32_le(1u32)
+    b2.push_u32_le(0u32)
+    b2.push_u32_le(0u32)
+    b2.push_u32_le(32u32)
+    b2.push_u32_le(0u32)
+    b2.push_byte(0u8)
+    let v2: Vec<u8> = std.bytes.Bytes.into_vec(move b2)
+    let r2: Result<VpkView, ArchiveError> = try VpkView.parse(v2.view_of())
+    assert r2 is .Err(.InvalidSectionSize { section: SECTION_OTHER_MD5, .. })
+
+    // Signature section declared size 4 (< 8)
+    let b3: std.bytes.Bytes = std.bytes.Bytes.new()
+    b3.push_u32_le(VPK_MAGIC)
+    b3.push_u32_le(2u32)
+    b3.push_u32_le(1u32)
+    b3.push_u32_le(0u32)
+    b3.push_u32_le(0u32)
+    b3.push_u32_le(0u32)
+    b3.push_u32_le(4u32)
+    b3.push_byte(0u8)
+    b3.push_u32_le(0u32)
+    let v3: Vec<u8> = std.bytes.Bytes.into_vec(move b3)
+    let vw3: VpkView = VpkView.parse(v3.view_of())?
+    let r3: Result<Option<VpkSignatureSection>, ArchiveError> = try vw3.signature_section(v3.view_of())
+    assert r3 is .Err(.InvalidSectionSize { section: SECTION_SIGNATURE, .. })
+}
+
+test "vpk_rejects_unsafe_paths_and_embedded_out_of_bounds" {
+    // 1. Hand-craft VPK with directory "../escape"
+    let t: std.bytes.Bytes = std.bytes.Bytes.new()
+    t.push_str("txt")
+    t.push_byte(0u8)
+    t.push_str("../escape")
+    t.push_byte(0u8)
+    t.push_str("evil")
+    t.push_byte(0u8)
+    t.push_u32_le(0u32)
+    t.push_u16_le(0u16)
+    t.push_u16_le(VPK_DIR_ARCHIVE_INDEX)
+    t.push_u32_le(0u32)
+    t.push_u32_le(0u32)
+    t.push_u16_le(VPK_ENTRY_TERMINATOR)
+    t.push_byte(0u8)
+    t.push_byte(0u8)
+    t.push_byte(0u8)
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_u32_le(VPK_MAGIC)
+    b.push_u32_le(1u32)
+    b.push_u32_le(t.len().to_u32())
+    b.push_bytes(t.view_of())
+    let raw: Vec<u8> = std.bytes.Bytes.into_vec(move b)
+    let r_unsafe: Result<VpkArchive, ArchiveError> = try VpkArchive.parse(raw.view_of())
+    assert r_unsafe is .Err(.UnsafePath)
+
+    // 2. Embedded entry whose offset + length exceeds file_data_section_size
+    let t2: std.bytes.Bytes = std.bytes.Bytes.new()
+    t2.push_str("bin")
+    t2.push_byte(0u8)
+    t2.push_str(" ")
+    t2.push_byte(0u8)
+    t2.push_str("oob")
+    t2.push_byte(0u8)
+    t2.push_u32_le(0u32)
+    t2.push_u16_le(0u16)
+    t2.push_u16_le(VPK_DIR_ARCHIVE_INDEX)
+    t2.push_u32_le(0u32)
+    t2.push_u32_le(100u32)
+    t2.push_u16_le(VPK_ENTRY_TERMINATOR)
+    t2.push_byte(0u8)
+    t2.push_byte(0u8)
+    t2.push_byte(0u8)
+    let b2: std.bytes.Bytes = std.bytes.Bytes.new()
+    b2.push_u32_le(VPK_MAGIC)
+    b2.push_u32_le(2u32)
+    b2.push_u32_le(t2.len().to_u32())
+    b2.push_u32_le(8u32) // only 8 bytes in file_data_section
+    b2.push_u32_le(0u32)
+    b2.push_u32_le(0u32)
+    b2.push_u32_le(0u32)
+    b2.push_bytes(t2.view_of())
+    b2.push_bytes([0u8; 8])
+    let raw2: Vec<u8> = std.bytes.Bytes.into_vec(move b2)
+    let r_oob: Result<VpkArchive, ArchiveError> = try VpkArchive.parse(raw2.view_of())
+    assert r_oob is .Err(.EntryOutOfBounds { .. })
+}
+
+test "vpk_enforces_defensive_limits" {
+    let w: VpkWriter = VpkWriter.v2()
+    w.add_file_with_preload("a/one.txt", std.bytes.of_str("0123456789abcdef").view_of(), 8u16)?
+    w.add_file("b/two.txt", std.bytes.of_str("hello").view_of())?
+    w.add_file("c/three.txt", std.bytes.of_str("world").view_of())?
+    let raw: Vec<u8> = w.finish()?
+
+    let lim_input: ArchiveLimits = ArchiveLimits { max_input_bytes: 16u64 }
+    let r1: Result<VpkView, ArchiveError> = try VpkView.parse_with_limits(raw.view_of(), lim_input)
+    assert r1 is .Err(.LimitExceeded { .. })
+
+    let lim_entries: ArchiveLimits = ArchiveLimits { max_entries: 2u64 }
+    let r2: Result<VpkArchive, ArchiveError> = try VpkArchive.parse_with_limits(raw.view_of(), lim_entries)
+    assert r2 is .Err(.LimitExceeded { .. })
+
+    let lim_entry_sz: ArchiveLimits = ArchiveLimits { max_entry_bytes: 10u64 }
+    let r3: Result<VpkArchive, ArchiveError> = try VpkArchive.parse_with_limits(raw.view_of(), lim_entry_sz)
+    assert r3 is .Err(.LimitExceeded { .. })
+
+    let lim_pre: ArchiveLimits = ArchiveLimits { max_preload_bytes: 4u64 }
+    let r4: Result<VpkArchive, ArchiveError> = try VpkArchive.parse_with_limits(raw.view_of(), lim_pre)
+    assert r4 is .Err(.LimitExceeded { .. })
+
+    let lim_path: ArchiveLimits = ArchiveLimits { max_path_bytes: 5u64 }
+    let r5: Result<VpkArchive, ArchiveError> = try VpkArchive.parse_with_limits(raw.view_of(), lim_path)
+    assert r5 is .Err(.LimitExceeded { .. })
+}
+
+test "vpk_write_path_into_and_read_embedded_into_buffer_too_small" {
+    let w: VpkWriter = VpkWriter.v2()
+    w.add_file_with_preload("materials/metal/plate.vmt", std.bytes.of_str("0123456789").view_of(), 4u16)?
+    let raw: Vec<u8> = w.finish()?
+    let v: VpkView = VpkView.parse(raw.view_of())?
+    let .Some(e) = v.find(raw.view_of(), "materials/metal/plate.vmt")? else { assert false; return }
+
+    let small_path: [u8; 8] = [0u8; 8]
+    let rp: Result<u64, ArchiveError> = try e.write_path_into(raw.view_of(), mut small_path)
+    assert rp is .Err(.BufferTooSmall { .. })
+
+    let big_path: [u8; 64] = [0u8; 64]
+    let pn: u64 = e.write_path_into(raw.view_of(), mut big_path)?
+    assert std.bytes.eq(big_path[0u64..pn], std.bytes.of_str("materials/metal/plate.vmt").view_of())
+
+    let small_body: [u8; 5] = [0u8; 5]
+    let rb: Result<u64, ArchiveError> = try e.read_embedded_into(raw.view_of(), true, mut small_body)
+    assert rb is .Err(.BufferTooSmall { .. })
+}
+
+test "vpk_v2_without_other_md5_section_parses_cleanly" {
+    // Valid VPK v2 with other_md5_section_size == 0
+    let body: Vec<u8> = std.bytes.of_str("minimal v2 payload")
+    let t: std.bytes.Bytes = std.bytes.Bytes.new()
+    t.push_str("txt")
+    t.push_byte(0u8)
+    t.push_str(" ")
+    t.push_byte(0u8)
+    t.push_str("hello")
+    t.push_byte(0u8)
+    t.push_u32_le(crc32_ieee(body.view_of()))
+    t.push_u16_le(0u16)
+    t.push_u16_le(VPK_DIR_ARCHIVE_INDEX)
+    t.push_u32_le(0u32)
+    t.push_u32_le(body.len().to_u32())
+    t.push_u16_le(VPK_ENTRY_TERMINATOR)
+    t.push_byte(0u8)
+    t.push_byte(0u8)
+    t.push_byte(0u8)
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_u32_le(VPK_MAGIC)
+    out.push_u32_le(2u32)
+    out.push_u32_le(t.len().to_u32())
+    out.push_u32_le(body.len().to_u32())
+    out.push_u32_le(0u32)
+    out.push_u32_le(0u32)
+    out.push_u32_le(0u32)
+    out.push_bytes(t.view_of())
+    out.push_bytes(body.view_of())
+    let raw: Vec<u8> = std.bytes.Bytes.into_vec(move out)
+
+    let v: VpkView = VpkView.parse(raw.view_of())?
+    assert v.other_md5(raw.view_of())?.is_none()
+    assert v.verify_v2_md5(raw.view_of())?.is_none()
+    let .Some(e) = v.find(raw.view_of(), "hello.txt")? else { assert false; return }
+    assert std.bytes.eq(e.read_embedded(raw.view_of(), true)?.view_of(), body.view_of())
+}
+
+test "vpk_writer_rejects_invalid_inputs" {
+    let w1: VpkWriter = VpkWriter.v1()
+    let r_unsafe: Result<(), ArchiveError> = try w1.add_file("../bad.txt", [])
+    assert r_unsafe is .Err(.UnsafePath)
+
+    let r_trailing: Result<(), ArchiveError> = try w1.add_file("dir/", [])
+    assert r_trailing is .Err(.InvalidWriterInput)
+
+    let r_am_v1: Result<(), ArchiveError> = try w1.add_archive_md5(VpkArchiveMd5Entry {
+        archive_index: 0u32,
+        starting_offset: 0u32,
+        count: 0u32,
+        md5: [0u8; 16],
+    })
+    assert r_am_v1 is .Err(.InvalidWriterInput)
+
+    let r_sig_v1: Result<(), ArchiveError> = try w1.set_signature([1u8], [2u8])
+    assert r_sig_v1 is .Err(.InvalidWriterInput)
+
+    let r_ext_dir: Result<(), ArchiveError> = try w1.add_external_file(
+        "a.bin",
+        VPK_DIR_ARCHIVE_INDEX,
+        0u32,
+        10u32,
+        0u32,
+        [],
+    )
+    assert r_ext_dir is .Err(.InvalidWriterInput)
+}
+
+// ---------------------------------------------------------------------------
+// 4. id Tech Doom WAD (IWAD / PWAD) Tests
+// ---------------------------------------------------------------------------
+
+test "doom_iwad_roundtrip_markers_and_map_sublumps" {
+    let w: WadWriter = WadWriter.iwad()
+    let pal: Vec<u8> = std.bytes.of_str("RGB_PALETTE_DATA_768")
+    let e1m1_things: Vec<u8> = std.bytes.of_str("E1M1_THINGS_LIST")
+    let e1m1_lines: Vec<u8> = std.bytes.of_str("E1M1_LINEDEFS_LIST")
+    let e1m2_things: Vec<u8> = std.bytes.of_str("E1M2_THINGS_LIST")
+    let sprite: Vec<u8> = std.bytes.of_str("IMP_SPRITE_PIXELS")
+
+    w.add_lump("PLAYPAL", pal.view_of())?
+    w.add_marker("E1M1")?
+    w.add_lump("THINGS", e1m1_things.view_of())?
+    w.add_lump("LINEDEFS", e1m1_lines.view_of())?
+    w.add_marker("E1M2")?
+    w.add_lump("THINGS", e1m2_things.view_of())?
+    w.add_marker("S_START")?
+    w.add_lump("TROOA1", sprite.view_of())?
+    w.add_marker("S_END")?
+    assert w.len() == 9u64
+
+    let raw: Vec<u8> = w.finish()?
+    let buf: [u8] = raw.view_of()
+
+    let view: WadView = WadView.parse(buf)?
+    assert view.kind() == .Iwad
+    assert view.len() == 9u64
+    assert !view.is_empty()
+
+    // Case-insensitive lookup
+    let .Some(l_pal) = view.find(buf, "playpal")? else { assert false; return }
+    assert !l_pal.is_marker()
+    assert l_pal.name_str(buf)? == "PLAYPAL"
+    assert std.bytes.eq(l_pal.data_slice(buf)?, pal.view_of())
+
+    // Repeated map lump lookup via find_from
+    assert view.count_named(buf, "things")? == 2u64
+    let .Some(m2) = view.find(buf, "e1m2")? else { assert false; return }
+    assert m2.is_marker()
+    let .Some(t2) = view.find_from(buf, m2.index.to_u64() + 1u64, "THINGS")? else { assert false; return }
+    assert std.bytes.eq(t2.data_slice(buf)?, e1m2_things.view_of())
+
+    // Random access via get_at
+    let .Some(sp) = view.get_at(buf, 7u64)? else { assert false; return }
+    assert sp.name_str(buf)? == "TROOA1"
+    assert std.bytes.eq(sp.data_slice(buf)?, sprite.view_of())
+    assert view.get_at(buf, 9u64)?.is_none()
+}
+
+test "doom_pwad_roundtrip_and_8_byte_full_name" {
+    let w: WadWriter = WadWriter.pwad()
+    w.add_lump("MAP01TEX", std.bytes.of_str("8_CHAR_NO_NUL_PAYLOAD").view_of())?
+    w.add_lump("DEMO1234", std.bytes.of_str("DEMO_STREAM").view_of())?
+    let raw: Vec<u8> = w.finish()?
+
+    let v: WadView = WadView.parse(raw.view_of())?
+    assert v.kind() == .Pwad
+    assert v.len() == 2u64
+
+    let .Some(l0) = v.get_at(raw.view_of(), 0u64)? else { assert false; return }
+    assert l0.name_len == 8u8
+    let nbuf: [u8; 8] = [0u8; 8]
+    let wn: u64 = l0.write_name_into(raw.view_of(), mut nbuf)?
+    assert wn == 8u64
+    assert std.bytes.eq(nbuf[0u64..8u64], std.bytes.of_str("MAP01TEX").view_of())
+
+    // Empty PWAD
+    let we: WadWriter = WadWriter.pwad()
+    let re: Vec<u8> = we.finish()?
+    let ve: WadView = WadView.parse(re.view_of())?
+    assert ve.kind() == .Pwad
+    assert ve.is_empty()
+}
+
+test "doom_wad_rejects_malformed_and_enforces_limits" {
+    let r_short: Result<WadView, ArchiveError> = try WadView.parse([0x49u8, 0x57u8])
+    assert r_short is .Err(.Truncated { .. })
+
+    let bad: [u8; 12] = [88u8, 87u8, 65u8, 68u8, 0u8, 0u8, 0u8, 0u8, 12u8, 0u8, 0u8, 0u8]
+    let r_magic: Result<WadView, ArchiveError> = try WadView.parse(bad)
+    assert r_magic is .Err(.InvalidMagic { .. })
+
+    // Directory offset overlapping header (< 12) when num_lumps > 0
+    let b_hdr: std.bytes.Bytes = std.bytes.Bytes.new()
+    b_hdr.push_u32_le(WAD_MAGIC_IWAD)
+    b_hdr.push_u32_le(1u32)
+    b_hdr.push_u32_le(4u32)
+    b_hdr.push_bytes([0u8; 16])
+    let vh: Vec<u8> = std.bytes.Bytes.into_vec(move b_hdr)
+    let r_mh: Result<WadView, ArchiveError> = try WadView.parse(vh.view_of())
+    assert r_mh is .Err(.MalformedHeader)
+
+    // Lump out of bounds
+    let b_oob: std.bytes.Bytes = std.bytes.Bytes.new()
+    b_oob.push_u32_le(WAD_MAGIC_PWAD)
+    b_oob.push_u32_le(1u32)
+    b_oob.push_u32_le(12u32)
+    b_oob.push_u32_le(500u32) // filepos way past EOF
+    b_oob.push_u32_le(16u32)
+    b_oob.push_bytes(std.bytes.of_str("OOBLUMP\0").view_of())
+    let voob: Vec<u8> = std.bytes.Bytes.into_vec(move b_oob)
+    let vw_oob: WadView = WadView.parse(voob.view_of())?
+    let it_oob: WadLumpIter = vw_oob.lumps()
+    let r_oob: Result<Option<WadLump>, ArchiveError> = try it_oob.next(voob.view_of())
+    assert r_oob is .Err(.EntryOutOfBounds { .. })
+
+    // Writer invalid lump names
+    let ww: WadWriter = WadWriter.pwad()
+    let r_empty: Result<(), ArchiveError> = try ww.add_lump("", [])
+    assert r_empty is .Err(.InvalidWriterInput)
+    let r_long: Result<(), ArchiveError> = try ww.add_lump("NINECHARS", [])
+    assert r_long is .Err(.InvalidWriterInput)
+
+    // Limits enforcement
+    let wlim: WadWriter = WadWriter.iwad()
+    wlim.add_lump("A", std.bytes.of_str("1234567890").view_of())?
+    wlim.add_lump("B", std.bytes.of_str("123").view_of())?
+    let raw_lim: Vec<u8> = wlim.finish()?
+    let r_max_e: Result<WadView, ArchiveError> = try WadView.parse_with_limits(
+        raw_lim.view_of(),
+        ArchiveLimits { max_entries: 1u64 },
+    )
+    assert r_max_e is .Err(.LimitExceeded { .. })
+
+    let vw_sz: WadView = WadView.parse_with_limits(
+        raw_lim.view_of(),
+        ArchiveLimits { max_entry_bytes: 5u64 },
+    )?
+    let it_sz: WadLumpIter = vw_sz.lumps()
+    let r_max_sz: Result<Option<WadLump>, ArchiveError> = try it_sz.next(raw_lim.view_of())
+    assert r_max_sz is .Err(.LimitExceeded { .. })
+}
+
+// ---------------------------------------------------------------------------
+// 5. Quake PAK (`PACK`) Tests
+// ---------------------------------------------------------------------------
+
+test "quake_pak_roundtrip_nested_paths_and_lookups" {
+    let w: PakWriter = PakWriter.new()
+    let progs: Vec<u8> = std.bytes.of_str("QUAKEC_PROGS_DAT_BINARY")
+    let map_bsp: Vec<u8> = std.bytes.of_str("BSP29_LEVEL_GEOMETRY_DATA")
+    let wav: Vec<u8> = std.bytes.of_str("RIFF_WAVE_ROCKET_LAUNCH")
+    let max56: str = "maps/episodes/dimension/secret_level_012345678901234.bsp"
+    assert max56.len() == 56u64
+
+    w.add_file("progs.dat", progs.view_of())?
+    w.add_file("maps/e1m1.bsp", map_bsp.view_of())?
+    w.add_file("sound/weapons/rocket1i.wav", wav.view_of())?
+    w.add_file(max56, std.bytes.of_str("MAX56").view_of())?
+    w.add_file("empty.cfg", [])?
+    assert w.len() == 5u64
+
+    let raw: Vec<u8> = w.finish()?
+    let buf: [u8] = raw.view_of()
+
+    let v: PakView = PakView.parse(buf)?
+    assert v.len() == 5u64
+    assert !v.is_empty()
+    assert v.header.dir_size == 320u32
+
+    let .Some(e1) = v.find(buf, "MAPS/E1M1.BSP")? else { assert false; return }
+    assert e1.name_str(buf)? == "maps/e1m1.bsp"
+    assert std.bytes.eq(e1.data_slice(buf)?, map_bsp.view_of())
+
+    assert v.find_exact(buf, "MAPS/E1M1.BSP")?.is_none()
+    assert v.find_exact(buf, "maps/e1m1.bsp")?.is_some()
+
+    let .Some(e3) = v.get_at(buf, 3u64)? else { assert false; return }
+    assert e3.name_len == 56u8
+    let pbuf: [u8; 64] = [0u8; 64]
+    let plen: u64 = e3.write_name_into(buf, mut pbuf)?
+    assert plen == 56u64
+    assert std.bytes.eq(pbuf[0u64..plen], std.bytes.of_str(max56).view_of())
+
+    let .Some(e4) = v.get_at(buf, 4u64)? else { assert false; return }
+    assert e4.data_slice(buf)?.len() == 0u64
+    assert v.get_at(buf, 5u64)?.is_none()
+}
+
+test "quake_pak_rejects_malformed_unsafe_paths_and_limits" {
+    let r_short: Result<PakView, ArchiveError> = try PakView.parse([80u8, 65u8, 67u8])
+    assert r_short is .Err(.Truncated { .. })
+
+    let bad_magic: [u8; 12] = [80u8, 65u8, 67u8, 88u8, 12u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let r_magic: Result<PakView, ArchiveError> = try PakView.parse(bad_magic)
+    assert r_magic is .Err(.InvalidMagic { .. })
+
+    // dir_size not multiple of 64
+    let b_sz: std.bytes.Bytes = std.bytes.Bytes.new()
+    b_sz.push_u32_le(PAK_MAGIC)
+    b_sz.push_u32_le(12u32)
+    b_sz.push_u32_le(65u32)
+    b_sz.push_bytes([0u8; 65])
+    let vsz: Vec<u8> = std.bytes.Bytes.into_vec(move b_sz)
+    let r_sz: Result<PakView, ArchiveError> = try PakView.parse(vsz.view_of())
+    assert r_sz is .Err(.InvalidSectionSize { section: SECTION_DIRECTORY, size: 65u64 })
+
+    // Unsafe path "../secret.cfg" inside PAK directory
+    let b_un: std.bytes.Bytes = std.bytes.Bytes.new()
+    b_un.push_u32_le(PAK_MAGIC)
+    b_un.push_u32_le(12u32)
+    b_un.push_u32_le(64u32)
+    let bad_name: [u8; 56] = [0u8; 56]
+    let src_bad: Vec<u8> = std.bytes.of_str("../secret.cfg")
+    let k: u64 = 0u64
+    while k < src_bad.len() {
+        bad_name[k] = src_bad[k]
+        k += 1u64
+    }
+    b_un.push_bytes(bad_name)
+    b_un.push_u32_le(12u32)
+    b_un.push_u32_le(0u32)
+    let vun: Vec<u8> = std.bytes.Bytes.into_vec(move b_un)
+    let vw_un: PakView = PakView.parse(vun.view_of())?
+    let it_un: PakEntryIter = vw_un.entries()
+    let r_un: Result<Option<PakEntry>, ArchiveError> = try it_un.next(vun.view_of())
+    assert r_un is .Err(.UnsafePath)
+
+    // Writer validation
+    let pw: PakWriter = PakWriter.new()
+    let r_empty: Result<(), ArchiveError> = try pw.add_file("", [])
+    assert r_empty is .Err(.InvalidWriterInput)
+    let r_long: Result<(), ArchiveError> = try pw.add_file(
+        "maps/episodes/dimension/secret_level_0123456789012345.bsp",
+        [],
+    )
+    assert r_long is .Err(.InvalidWriterInput)
+    let r_up: Result<(), ArchiveError> = try pw.add_file("../escape.bsp", [])
+    assert r_up is .Err(.UnsafePath)
+
+    // Empty PAK roundtrip
+    let pe: Vec<u8> = PakWriter.new().finish()?
+    let ve: PakView = PakView.parse(pe.view_of())?
+    assert ve.is_empty()
+}

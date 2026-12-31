@@ -1,0 +1,394 @@
+/// Canonical Valve VPK v1 & v2 writer (`VpkWriter`) emitting deterministic 3-level
+/// directory trees (`extension -> directory -> filename`), inline preload bytes, embedded
+/// `0x7FFF` payloads with exact IEEE CRC-32, optional external numbered archive references,
+/// and genuine RFC 1321 MD5 v2 footer sections (`ArchiveMd5`, `OtherMd5`, `Signature`).
+namespace vpk_wad
+
+/// Target Valve VPK format version for `VpkWriter`.
+@derive(Copy, Eq, Show)
+pub enum VpkVersion {
+    /// Valve VPK version 1 (12-byte header).
+    V1,
+    /// Valve VPK version 2 (28-byte header + MD5 & optional signature sections).
+    V2,
+}
+
+priv struct VpkPendingFile {
+    ext: str
+    dir: str
+    name: str
+    crc32: u32
+    archive_index: u16
+    entry_offset: u32
+    entry_length: u32
+    preload: Vec<u8>
+}
+
+/// Canonical Valve VPK v1 & v2 archive builder.
+pub struct VpkWriter {
+    priv version: VpkVersion
+    priv files: Vec<VpkPendingFile>
+    priv embedded_data: std.bytes.Bytes
+    priv archive_md5s: Vec<VpkArchiveMd5Entry>
+    priv has_signature: bool
+    priv sig_public_key: Vec<u8>
+    priv sig_bytes: Vec<u8>
+}
+
+/// Creates a new `VpkWriter` for the requested `VpkVersion`.
+pub fn VpkWriter.new(version: VpkVersion) -> VpkWriter {
+    VpkWriter {
+        version,
+        files: Vec.new(),
+        embedded_data: std.bytes.Bytes.new(),
+        archive_md5s: Vec.new(),
+        has_signature: false,
+        sig_public_key: Vec.new(),
+        sig_bytes: Vec.new(),
+    }
+}
+
+/// Creates a new VPK v1 writer.
+pub fn VpkWriter.v1() -> VpkWriter {
+    VpkWriter.new(.V1)
+}
+
+/// Creates a new VPK v2 writer.
+pub fn VpkWriter.v2() -> VpkWriter {
+    VpkWriter.new(.V2)
+}
+
+/// Splits a safe relative path (`dir/name.ext`) into wire components `(ext, dir, name)`
+/// where empty extension or empty directory uses the VPK canonical `" "` sentinel.
+priv fn split_vpk_path(path: str) -> (str, str, str) fails { ArchiveError } {
+    let raw: Vec<u8> = std.bytes.of_str(path)
+    if is_unsafe_path_bytes(raw.view_of()) {
+        fail .UnsafePath
+    }
+    let n: u64 = raw.len()
+
+    // Find last '/'
+    let slash_pos: u64 = n
+    let i: u64 = n
+    while i > 0u64 {
+        i -= 1u64
+        if raw[i] == 47u8 {
+            slash_pos = i
+            break
+        }
+    }
+
+    let dir_part: str = if slash_pos == n {
+        " "
+    } else if slash_pos == 0u64 {
+        fail .UnsafePath
+    } else {
+        let db: std.bytes.Bytes = std.bytes.Bytes.with_capacity(slash_pos)
+        db.push_bytes(raw.view_of()[0u64..slash_pos])
+        db.to_str() catch { std.Malformed { .. } => fail .InvalidUtf8 }
+    }
+
+    let file_start: u64 = if slash_pos == n { 0u64 } else { slash_pos + 1u64 }
+    let file_len: u64 = n - file_start
+    if file_len == 0u64 {
+        fail .InvalidWriterInput
+    }
+
+    // Find last '.' inside the filename component (ignore leading dot so stem is non-empty).
+    let dot_pos: u64 = n
+    let j: u64 = n
+    while j > file_start {
+        j -= 1u64
+        if raw[j] == 46u8 {
+            if j > file_start {
+                dot_pos = j
+            }
+            break
+        }
+    }
+
+    if dot_pos == n || dot_pos + 1u64 == n {
+        let nb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(file_len)
+        nb.push_bytes(raw.view_of()[file_start..n])
+        let name_part: str = nb.to_str() catch { std.Malformed { .. } => fail .InvalidUtf8 }
+        return (" ", dir_part, name_part)
+    }
+
+    let stem_len: u64 = dot_pos - file_start
+    let ext_len: u64 = n - (dot_pos + 1u64)
+    let nb2: std.bytes.Bytes = std.bytes.Bytes.with_capacity(stem_len)
+    nb2.push_bytes(raw.view_of()[file_start..dot_pos])
+    let name_part2: str = nb2.to_str() catch { std.Malformed { .. } => fail .InvalidUtf8 }
+
+    let eb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(ext_len)
+    eb.push_bytes(raw.view_of()[dot_pos + 1u64..n])
+    let ext_part: str = eb.to_str() catch { std.Malformed { .. } => fail .InvalidUtf8 }
+
+    (ext_part, dir_part, name_part2)
+}
+
+/// Adds an embedded (`0x7FFF`) file with zero inline preload bytes and exact IEEE CRC-32.
+pub fn VpkWriter.add_file(mut w: VpkWriter, path: str, data: [u8]) fails { ArchiveError } {
+    w.add_file_with_preload(path, data, 0u16)?
+}
+
+/// Adds an embedded (`0x7FFF`) file splitting up to `preload_bytes` inline in the directory
+/// tree and placing the remaining bytes in the embedded file-data section.
+pub fn VpkWriter.add_file_with_preload(
+    mut w: VpkWriter,
+    path: str,
+    data: [u8],
+    preload_bytes: u16,
+) fails { ArchiveError } {
+    let (ext, dir, name) = split_vpk_path(path)?
+    let total_len: u64 = data.len()
+    let pre_n: u64 = if preload_bytes.to_u64() < total_len {
+        preload_bytes.to_u64()
+    } else {
+        total_len
+    }
+    let body_n: u64 = total_len - pre_n
+    let body_off: u64 = w.embedded_data.len()
+    let body_end: u64 = checked_add_u64(body_off, body_n)?
+    if body_end > std.u32.MAX.to_u64() {
+        fail .IntegerOverflow
+    }
+
+    let crc: u32 = crc32_ieee(data)
+    let pre_vec: Vec<u8> = Vec.with_capacity_u8(pre_n)
+    if pre_n > 0u64 {
+        let i: u64 = 0u64
+        while i < pre_n {
+            pre_vec.push(data[i])
+            i += 1u64
+        }
+    }
+    if body_n > 0u64 {
+        w.embedded_data.push_bytes(data[pre_n..total_len])
+    }
+
+    w.files.push(VpkPendingFile {
+        ext,
+        dir,
+        name,
+        crc32: crc,
+        archive_index: VPK_DIR_ARCHIVE_INDEX,
+        entry_offset: if body_n == 0u64 { 0u32 } else { body_off.to_u32() },
+        entry_length: body_n.to_u32(),
+        preload: move pre_vec,
+    })
+}
+
+/// Registers an entry whose tail bytes reside in an external numbered archive (`pak01_NNN.vpk`).
+pub fn VpkWriter.add_external_file(
+    mut w: VpkWriter,
+    path: str,
+    archive_index: u16,
+    entry_offset: u32,
+    entry_length: u32,
+    crc32: u32,
+    preload: [u8],
+) fails { ArchiveError } {
+    if archive_index == VPK_DIR_ARCHIVE_INDEX || preload.len() > std.u16.MAX.to_u64() {
+        fail .InvalidWriterInput
+    }
+    let (ext, dir, name) = split_vpk_path(path)?
+    let pre_vec: Vec<u8> = Vec.with_capacity_u8(preload.len())
+    let i: u64 = 0u64
+    while i < preload.len() {
+        pre_vec.push(preload[i])
+        i += 1u64
+    }
+    w.files.push(VpkPendingFile {
+        ext,
+        dir,
+        name,
+        crc32,
+        archive_index,
+        entry_offset,
+        entry_length,
+        preload: move pre_vec,
+    })
+}
+
+/// Appends an `ArchiveMd5Entry` chunk checksum record (VPK v2 only).
+pub fn VpkWriter.add_archive_md5(
+    mut w: VpkWriter,
+    entry: VpkArchiveMd5Entry,
+) fails { ArchiveError } {
+    if w.version != .V2 {
+        fail .InvalidWriterInput
+    }
+    w.archive_md5s.push(entry)
+}
+
+/// Attaches a public key and signature blob to the VPK v2 signature section.
+pub fn VpkWriter.set_signature(
+    mut w: VpkWriter,
+    public_key: [u8],
+    signature: [u8],
+) fails { ArchiveError } {
+    if w.version != .V2 {
+        fail .InvalidWriterInput
+    }
+    if public_key.len() > std.u32.MAX.to_u64() || signature.len() > std.u32.MAX.to_u64() {
+        fail .IntegerOverflow
+    }
+    let pk: Vec<u8> = Vec.with_capacity_u8(public_key.len())
+    let i: u64 = 0u64
+    while i < public_key.len() {
+        pk.push(public_key[i])
+        i += 1u64
+    }
+    let sig: Vec<u8> = Vec.with_capacity_u8(signature.len())
+    let j: u64 = 0u64
+    while j < signature.len() {
+        sig.push(signature[j])
+        j += 1u64
+    }
+    w.sig_public_key = move pk
+    w.sig_bytes = move sig
+    w.has_signature = true
+}
+
+/// Returns the number of files staged so far.
+@inline(always)
+pub fn VpkWriter.len(w: VpkWriter) -> u64 {
+    w.files.len()
+}
+
+/// Canonical lexicographic ordering for `(ext, dir, name)` grouping in the VPK tree.
+priv fn cmp_pending(a: VpkPendingFile, b: VpkPendingFile) -> Ordering {
+    let oe: Ordering = cmp_str_bytes(a.ext, b.ext)
+    if oe != .Equal { return oe }
+    let od: Ordering = cmp_str_bytes(a.dir, b.dir)
+    if od != .Equal { return od }
+    cmp_str_bytes(a.name, b.name)
+}
+
+/// Serializes the complete Valve VPK v1 or v2 container into an owned `Vec<u8>`.
+pub fn VpkWriter.finish(move w: VpkWriter) -> Vec<u8> fails { ArchiveError } {
+    // 1. Sort staged entries by `(ext, dir, name)` for canonical 3-level tree grouping.
+    w.files.sort_by { a, b => cmp_pending(a, b) }
+
+    // 2. Build 3-level NUL-terminated directory tree buffer.
+    let tree: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64)
+    let n: u64 = w.files.len()
+    let i: u64 = 0u64
+    while i < n {
+        let cur_ext: str = w.files[i].ext.clone()
+        tree.push_str(cur_ext)
+        tree.push_byte(0u8)
+
+        while i < n && w.files[i].ext == cur_ext {
+            let cur_dir: str = w.files[i].dir.clone()
+            tree.push_str(cur_dir)
+            tree.push_byte(0u8)
+
+            while i < n && w.files[i].ext == cur_ext && w.files[i].dir == cur_dir {
+                tree.push_str(w.files[i].name)
+                tree.push_byte(0u8)
+                tree.push_u32_le(w.files[i].crc32)
+                tree.push_u16_le(w.files[i].preload.len().to_u16())
+                tree.push_u16_le(w.files[i].archive_index)
+                tree.push_u32_le(w.files[i].entry_offset)
+                tree.push_u32_le(w.files[i].entry_length)
+                tree.push_u16_le(VPK_ENTRY_TERMINATOR)
+                if w.files[i].preload.len() > 0u64 {
+                    tree.push_bytes(w.files[i].preload.view_of())
+                }
+                i += 1u64
+            }
+            tree.push_byte(0u8) // End of files in `cur_dir`
+        }
+        tree.push_byte(0u8) // End of directories in `cur_ext`
+    }
+    tree.push_byte(0u8) // End of extension list (tree terminator)
+
+    let tree_len: u64 = tree.len()
+    let data_len: u64 = w.embedded_data.len()
+    if tree_len > std.u32.MAX.to_u64() || data_len > std.u32.MAX.to_u64() {
+        fail .IntegerOverflow
+    }
+
+    if w.version == .V1 {
+        let total: u64 = checked_add_u64(VPK_V1_HEADER_SIZE, checked_add_u64(tree_len, data_len)?)?
+        let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total)
+        out.push_u32_le(VPK_MAGIC)
+        out.push_u32_le(1u32)
+        out.push_u32_le(tree_len.to_u32())
+        out.push_bytes(tree.view_of())
+        out.push_bytes(w.embedded_data.view_of())
+        return std.bytes.Bytes.into_vec(move out)
+    }
+
+    // VPK v2: serialize ArchiveMd5 section, compute authentic OtherMd5 (48B), optional Signature.
+    let am_bytes_len: u64 = checked_mul_u64(w.archive_md5s.len(), VPK_ARCHIVE_MD5_ENTRY_SIZE)?
+    if am_bytes_len > std.u32.MAX.to_u64() {
+        fail .IntegerOverflow
+    }
+    let am_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(am_bytes_len)
+    let ai: u64 = 0u64
+    while ai < w.archive_md5s.len() {
+        let rec: VpkArchiveMd5Entry = w.archive_md5s[ai]
+        am_buf.push_u32_le(rec.archive_index)
+        am_buf.push_u32_le(rec.starting_offset)
+        am_buf.push_u32_le(rec.count)
+        am_buf.push_bytes(rec.md5)
+        ai += 1u64
+    }
+
+    let sig_sec_len: u64 = if w.has_signature {
+        checked_add_u64(
+            8u64,
+            checked_add_u64(w.sig_public_key.len(), w.sig_bytes.len())?,
+        )?
+    } else {
+        0u64
+    }
+    if sig_sec_len > std.u32.MAX.to_u64() {
+        fail .IntegerOverflow
+    }
+
+    let total_v2: u64 = checked_add_u64(
+        VPK_V2_HEADER_SIZE,
+        checked_add_u64(
+            tree_len,
+            checked_add_u64(
+                data_len,
+                checked_add_u64(am_bytes_len, checked_add_u64(VPK_OTHER_MD5_SIZE, sig_sec_len)?)?,
+            )?,
+        )?,
+    )?
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total_v2)
+    out.push_u32_le(VPK_MAGIC)
+    out.push_u32_le(2u32)
+    out.push_u32_le(tree_len.to_u32())
+    out.push_u32_le(data_len.to_u32())
+    out.push_u32_le(am_bytes_len.to_u32())
+    out.push_u32_le(VPK_OTHER_MD5_SIZE.to_u32())
+    out.push_u32_le(sig_sec_len.to_u32())
+
+    out.push_bytes(tree.view_of())
+    out.push_bytes(w.embedded_data.view_of())
+    out.push_bytes(am_buf.view_of())
+
+    let tree_md5: [u8; 16] = md5(tree.view_of())
+    let am_md5: [u8; 16] = md5(am_buf.view_of())
+    out.push_bytes(tree_md5)
+    out.push_bytes(am_md5)
+
+    // whole_file_checksum covers header + tree + embedded_data + archive_md5 + tree_md5 + am_md5.
+    let whole_md5: [u8; 16] = md5(out.view_of())
+    out.push_bytes(whole_md5)
+
+    if w.has_signature {
+        out.push_u32_le(w.sig_public_key.len().to_u32())
+        out.push_bytes(w.sig_public_key.view_of())
+        out.push_u32_le(w.sig_bytes.len().to_u32())
+        out.push_bytes(w.sig_bytes.view_of())
+    }
+
+    std.bytes.Bytes.into_vec(move out)
+}
