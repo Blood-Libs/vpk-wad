@@ -117,6 +117,27 @@ let bsp_slice: [u8] = pak_entry.data_slice(pak_bytes.view_of())?
 - Multi-part sibling archive I/O is intentionally sans-IO: callers supply the numbered sibling buffer (`pak01_NNN.vpk`) to `VpkEntry.read_with_external_into`, keeping `caps: []` and freestanding `wasm32` compatibility.
 - Respawn Titanfall VPK (LZHAM-compressed) is not implemented.
 
+<!-- blood-libs:benchmarks:start -->
+## Benchmarks (Blood `v0.0.26` / pkg `v0.1.0` vs Rust `1.101`)
+
+Measured on Linux x86_64 (AMD Ryzen 9 9950X3D, Ubuntu 24.04 Docker, Clang 18.1.3, LLD/`wasm-ld` 18.1.3, `rustc 1.101.0`, Node.js v22.24.0 V8, `wasm-opt` 108, `gzip -9 -n`) against `vformats` 0.1.0 + `crc32fast` 1.5 using identical fixtures, identical FNV-1a 64-bit output checksums (`4128093850341821938`), ABBA interleaving, and `5×` liveness gates. Full harness and all 228 libraries: [`Blood-Libs/benchmarks`](https://github.com/Blood-Libs/benchmarks).
+
+**Workload:** 225-vpk-wad Benchmark Workload (Valve VPK v2 Tree Walk + Preload/Embedded Extraction + IEEE CRC-32)
+
+| Metric | Blood `v0.0.26` (`0 unsafe`) | Rust `1.101` (`lto=fat`) | Comparison |
+|---|---:|---:|---|
+| **Native x86_64 speed** (median, 15 ABBA) | 0.199 ms/call | 0.197 ms/call | Rust 1.01× faster |
+| **Native Peak RSS** (`/usr/bin/time -v`) | 2108 KiB | 2168 KiB | -3% |
+| **Native ELF binary** (stripped release) | 159.5 KiB | 334.9 KiB | -52% |
+| **Release build time** (cold) | 2.2s | 3.6s | 1.6× faster Blood build |
+| **WASM32 speed** (Node V8, 0 host imports) | 0.254 ms/call | 0.264 ms/call | **Blood 1.04× faster** |
+| **WASM32 `speed` size** (raw / `gzip -9 -n`) | 36.8 KiB / **27.5 KiB** | 50.2 KiB / 30.3 KiB | -9% gzip |
+| **WASM32 `size + wasm-opt -Oz`** (raw / gz) | 36.9 KiB / **28.5 KiB** | 44.4 KiB / 30.5 KiB | -7% gzip |
+| **Native LLVM test suite** (`--engine native`) | `ok listed=0 picked=32 executed=32 passed=32 failed=0 skipped=0 refused=0` (0.93s) | — | 0 failed, 0 refused |
+
+> **Honest note:** Rust leads **1.01×** natively (`0.199 ms` vs `0.197 ms`) and **Blood is 1.04× faster in WASM32** (-7% `Oz` gz), with `0 unsafe`, `caps: []`, -52% native ELF, and -3% Peak RSS.
+<!-- blood-libs:benchmarks:end -->
+
 ## License & Credits
 
 Licensed under the **MIT License** (see [`LICENSE`](LICENSE) and [`NOTICE.md`](NOTICE.md)).
