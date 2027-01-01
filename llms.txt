@@ -1,0 +1,27 @@
+# vpk-wad (Blood-Libs)
+
+> Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-alloc Valve VPK v1/v2 (preload, embedded 0x7FFF, CRC-32 IEEE, RFC 1321 MD5 v2), Doom IWAD/PWAD & Quake PAK archive codecs and writers
+
+- Version: v0.1.0
+- Package name: vpk_wad
+- Install: `blood pkg add github:Blood-Libs/vpk-wad@v0.1.0 --name vpk_wad`
+- License: MIT
+- Purity: caps: [], 0 unsafe, freestanding wasm32-unknown-unknown
+- Category: Compression & Archives
+- Repository: https://github.com/Blood-Libs/vpk-wad
+- Docs: https://blood-libs.github.io/vpk-wad/
+- Benchmarks: https://blood-libs.github.io/benchmarks/
+
+## Benchmark Summary (vs Rust 1.101, Ryzen 9 9950X3D)
+- Native x86_64: Blood 0.199 ms vs Rust 0.197 ms (0.99x Rust/Blood)
+- WASM32: Blood 0.254 ms vs Rust 0.264 ms
+- Native ELF: Blood 159.5 KiB vs Rust 334.9 KiB (-52%)
+- Peak RSS: Blood 2108 KiB vs Rust 2168 KiB (-3%)
+
+## Modules (6 source files, 4416 LOC, 16 pub fn)
+- `error.blood` (396 LOC, 13 pub fn, 14 pub types)
+- `md5.blood` (208 LOC, 2 pub fn, 1 pub types)
+- `pak.blood` (392 LOC, 0 pub fn, 9 pub types)
+- `vpk.blood` (1214 LOC, 1 pub fn, 19 pub types)
+- `vpk_writer.blood` (394 LOC, 0 pub fn, 2 pub types)
+- `wad.blood` (421 LOC, 0 pub fn, 11 pub types)

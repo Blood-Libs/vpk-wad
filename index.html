@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>vpk-wad | Blood-Libs Pure Blood Library</title>
+  <meta name="description" content="vpk-wad (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-alloc Valve VPK v1/v2 (preload, embedded 0x7FFF, CRC-32 IEEE, RFC 1321 MD5 v2), Doom">
+  <link rel="canonical" href="https://blood-libs.github.io/vpk-wad/">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Blood-Libs">
+  <meta property="og:title" content="vpk-wad | Blood-Libs Pure Blood Library">
+  <meta property="og:description" content="vpk-wad (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-alloc Valve VPK v1/v2 (preload, embedded 0x7FFF, CRC-32 IEEE, RFC 1321 MD5 v2), Doom">
+  <meta property="og:url" content="https://blood-libs.github.io/vpk-wad/">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="vpk-wad | Blood-Libs Pure Blood Library">
+  <meta name="twitter:description" content="vpk-wad (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-alloc Valve VPK v1/v2 (preload, embedded 0x7FFF, CRC-32 IEEE, RFC 1321 MD5 v2), Doom">
+  <script>(function(){try{var t=localStorage.getItem("blood-libs-theme");if(!t){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";}document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+  <link rel="stylesheet" href="./style.css">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareSourceCode", "name": "vpk-wad", "description": "Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-alloc Valve VPK v1/v2 (preload, embedded 0x7FFF, CRC-32 IEEE, RFC 1321 MD5 v2), Doom IWAD/PWAD & Quake PAK archive codecs and writers", "version": "v0.1.0", "programmingLanguage": "Blood", "codeRepository": "https://github.com/Blood-Libs/vpk-wad", "url": "https://blood-libs.github.io/vpk-wad/", "license": "https://opensource.org/licenses/MIT", "keywords": ["archive", "blood", "blood-lang", "doom", "gamedev", "pak", "quake", "valve", "vpk", "wad", "wasm32", "zero-alloc", "zero-unsafe"], "dateModified": "2026-12-31"}</script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div id="live-status" class="sr-only" aria-live="polite"></div>
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand-group">
+        <a class="brand" href="../"><svg class="brand-mark" viewBox="0 0 32 32" width="22" height="22" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#161513"/><path d="M16 5.5 L24.5 17.5 A8.8 8.8 0 1 1 7.5 17.5 Z" fill="#9E1B24"/><path d="M16 5.5 L24.5 17.5 A8.8 8.8 0 0 1 16 26.3 Z" fill="#C9333E"/><path d="M16 11 L20 17.2 A4.2 4.2 0 0 1 16 21.8 Z" fill="#F7F6F3" fill-opacity="0.22"/></svg><span>Blood-Libs</span></a>
+        <span class="crumb-sep" aria-hidden="true">/</span><span class="crumb-current">vpk-wad</span>
+      </div>
+      <nav class="site-nav" id="site-nav" aria-label="Primary">
+        <a href="#install">Install</a><a href="#benchmarks">Benchmarks</a><a href="#documentation">Docs</a><a href="#api">API</a><a href="#changelog">Changelog</a><a href="https://github.com/Blood-Libs/vpk-wad" rel="noopener">GitHub</a>
+      </nav>
+      <div class="header-actions">
+        <button type="button" class="icon-btn" id="theme-toggle" aria-label="Switch to dark theme">
+          <span class="theme-label">Dark</span>
+        </button>
+        <button type="button" class="icon-btn menu-toggle" id="menu-toggle" aria-expanded="false" aria-controls="site-nav" aria-label="Toggle navigation menu">
+          Menu
+        </button>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+    
+    <section class="masthead">
+      <div class="container">
+        <h1>vpk-wad</h1>
+        <p class="masthead-sub">Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-alloc Valve VPK v1/v2 (preload, embedded 0x7FFF, CRC-32 IEEE, RFC 1321 MD5 v2), Doom IWAD/PWAD &amp; Quake PAK archive codecs and writers</p>
+        <div class="meta-line"><span>Version <strong class="mono">v0.1.0</strong></span><span>License <strong>MIT</strong></span><span>Purity <strong class="mono">caps: []</strong>, 0 unsafe</span><span>Target <strong class="mono">wasm32-unknown-unknown</strong></span><span>Tests <strong class="tnum">32/32 native passed</strong> (0.93s)</span><span>Upstream <strong>vformats 0.1.0 + crc32fast 1.5</strong></span></div>
+        <div class="cta-row">
+          <a class="btn-primary" href="https://github.com/Blood-Libs/vpk-wad" rel="noopener">View source on GitHub</a>
+          <a class="btn-quiet" href="https://github.com/Blood-Libs/vpk-wad/releases/tag/v0.1.0" rel="noopener">Release v0.1.0</a>
+          <a class="btn-quiet" href="../benchmarks/">All benchmarks</a>
+        </div>
+      </div>
+    </section>
+
+    <div class="container">
+      <section class="section" id="install">
+        <h2>Install</h2>
+        <p class="section-lead">Requires Blood <span class="mono">v0.0.26</span>. Core library declares <span class="mono">caps: []</span> and uses zero <span class="mono">unsafe</span> blocks.</p>
+        <div class="install-grid">
+          <div class="copy-block">
+            <div class="copy-head">
+              <span class="mono">CLI (blood pkg add)</span>
+              <button type="button" class="copy-btn" data-copy="install-cmd" aria-label="Copy install command">Copy</button>
+            </div>
+            <pre><code id="install-cmd"><span class="tok-kw">blood</span> <span class="tok-kw">pkg</span> <span class="tok-kw">add</span> github:Blood-Libs/vpk-wad@v0.1.0 --name vpk_wad</code></pre>
+          </div>
+          <div class="copy-block">
+            <div class="copy-head">
+              <span class="mono">package.blood</span>
+              <button type="button" class="copy-btn" data-copy="pkg-blood-snip" aria-label="Copy package.blood snippet">Copy</button>
+            </div>
+            <pre><code id="pkg-blood-snip"><span class="tok-kw">Package</span> {
+    name: <span class="tok-str">&quot;my_app&quot;</span>
+    src: <span class="tok-str">&quot;.&quot;</span>
+    deps: [<span class="tok-kw">Dep</span> { name: <span class="tok-str">&quot;vpk_wad&quot;</span>, caps: [] }]
+    caps: []
+}</code></pre>
+          </div>
+        </div>
+      </section>
+
+      
+        <section class="section" id="benchmarks">
+          <h2>Benchmarks vs Rust 1.101</h2>
+          <p class="section-lead">Measured on AMD Ryzen 9 9950X3D (Ubuntu 24.04, Blood v0.0.26, rustc 1.101.0) with deterministic fixtures and exact FNV-1a parity checksums. Full suite in <a href="../benchmarks/">Blood-Libs Benchmarks</a>.</p>
+          <div class="bench-grid">
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native x86_64 latency</span>
+                <span class="bench-verdict is-rust">Rust 1.01x faster</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:100.0%"></div></div><span class="bar-val">0.199 ms</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:98.7%"></div></div><span class="bar-val">0.197 ms</span></div>
+              <p class="bench-note">183 iters per sample, 15 ABBA rounds, lower is faster.</p>
+            </div>
+            
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">WASM32 freestanding (Node v22 V8)</span>
+                <span class="bench-verdict is-blood">Blood 1.04x faster</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:96.0%"></div></div><span class="bar-val">0.254 ms</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">0.264 ms</span></div>
+              <p class="bench-note">123 iters per sample, 0 host imports, lower is faster.</p>
+            </div>
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native ELF binary size</span>
+                <span class="bench-verdict is-blood">-52% vs Rust</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:47.6%"></div></div><span class="bar-val">159.5 KiB</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">334.9 KiB</span></div>
+              <p class="bench-note">WASM Oz gzip: <strong>28.5 KiB</strong> vs Rust 30.5 KiB (-7%)</p>
+            </div>
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native peak RSS</span>
+                <span class="bench-verdict is-blood">-3% vs Rust</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:97.2%"></div></div><span class="bar-val">2108 KiB</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">2168 KiB</span></div>
+              <p class="bench-note">Measured with default overflow traps enabled in Blood.</p>
+            </div>
+          </div>
+          
+          <div class="verify-box">
+            <div><span class="verify-label">Fixture size</span><span class="verify-val">242876 bytes</span></div>
+            <div><span class="verify-label">FNV-1a parity checksum</span><span class="verify-val">4128093850341821938</span></div>
+            <div><span class="verify-label">5x liveness scaling</span><span class="verify-val">Blood 4.89x / Rust 5.00x</span></div>
+            <div style="grid-column: 1 / -1;"><span class="verify-label">Fixture SHA-256</span><span class="verify-val">673a02267079e9b31ab98d2e0d18fe658b583967e1bbbb271b11fc7127ad40a1</span></div>
+          </div>
+          <div class="caveat-box"><strong>Methodology note</strong><p>Rust leads <strong>1.01×</strong> natively (<code>0.199 ms</code> vs <code>0.197 ms</code>) and <strong>Blood is 1.04× faster in WASM32</strong> (-7% <code>Oz</code> gz), with <code>0 unsafe</code>, <code>caps: []</code>, -52% native ELF, and -3% Peak RSS.</p></div>
+        </section>
+
+      <section class="section" id="documentation">
+        <h2>Documentation</h2>
+        <div class="prose"><p>Clean-room, zero-dependency, zero-allocation game asset archive codec in pure <strong>Blood <code>v0.0.26</code></strong> covering <strong>Valve VPK v1 &amp; v2</strong> (Source / Source 2 Engine), <strong>id Tech Doom WAD</strong> (<code>IWAD</code> / <code>PWAD</code>), and <strong>Quake PAK</strong> (<code>PACK</code>), inspired by <code>roman901/vpk-rs</code> (<code>vpk 0.3.1</code>).</p>
+<h2 id="doc-supported-formats-capabilities">Supported Formats &amp; Capabilities<a class="heading-anchor" href="#doc-supported-formats-capabilities" aria-label="Link to section">#</a></h2>
+<ul><li><strong>Valve VPK v1 &amp; v2 (<code>vpk.blood</code>, <code>vpk_writer.blood</code>):</strong></li><li>Header parsing for v1 (12 B) and v2 (28 B: <code>tree_size</code>, <code>file_data_section_size</code>, <code>archive_md5_section_size</code>, <code>other_md5_section_size</code>, <code>signature_section_size</code>) with magic <code>0x55AA1234</code>.</li><li>Zero-allocation 3-level tree iterator <code>VpkEntryIter</code> (<code>@derive(Copy)</code>, proven under <code>@budget(max_heap_allocs: 0)</code>): <code>extension -&gt; directory -&gt; filename -&gt; 18B record + inline preload</code>, canonical <code>&quot; &quot;</code> sentinel handling for root directories and extensionless files, strict <code>0xFFFF</code> terminator validation, UTF-8 validation, and traversal-safe path enforcement.</li><li>Zero-copy embedded payload extraction (<code>archive_index == 0x7FFF</code>), inline preload + embedded or external numbered archive (<code>pak01_NNN.vpk</code>) reassembly, and hardware/SIMD-accelerated <strong>IEEE 802.3 CRC-32</strong> verification via <code>std.hash.crc32</code> (<code>pclmulqdq</code> on x86_64, 4-way parallel slicing on <code>wasm32</code>).</li><li>Full VPK v2 footer support: zero-alloc <code>VpkArchiveMd5Iter</code> (28 B records), <code>VpkOtherMd5</code> (48 B: <code>tree_checksum</code>, <code>archive_md5_checksum</code>, <code>whole_file_checksum</code>), <code>VpkView.verify_v2_md5</code> (pure-Blood RFC 1321 MD5 in <code>md5.blood</code>), and zero-copy <code>VpkSignatureSection</code>.</li><li>Deterministic O(log N) binary-search <code>VpkArchive</code> (immune to HashDoS, zero RNG needed, last-entry override semantics) and canonical round-trip <code>VpkWriter</code> (v1 &amp; v2 with preload split, embedded <code>0x7FFF</code> data, external archive entries, real MD5 footers, and optional signatures).</li><li><strong>id Tech Doom WAD (<code>wad.blood</code>):</strong></li><li><code>IWAD</code> and <code>PWAD</code> 12-byte header parsing, zero-allocation <code>WadLumpIter</code> (<code>@derive(Copy)</code>, <code>@budget(max_heap_allocs: 0)</code>), 16-byte lump descriptors, zero-copy <code>data_slice</code>, 0-byte map/namespace markers (<code>E1M1</code>, <code>S_START</code>, <code>F_END</code>), case-insensitive ASCII lookup (<code>WadView.find</code>, <code>WadView.find_from</code>, <code>WadView.count_named</code>), and round-trip <code>WadWriter</code>.</li><li><strong>Quake PAK (<code>pak.blood</code>):</strong></li><li><code>&quot;PACK&quot;</code> 12-byte header parsing (<code>dir_size % 64 == 0</code>), 64-byte entry descriptors (<code>name[56] + offset + size</code>), zero-allocation <code>PakEntryIter</code> (<code>@derive(Copy)</code>, <code>@budget(max_heap_allocs: 0)</code>), path traversal hardening, exact &amp; case-insensitive lookup, zero-copy <code>data_slice</code>, and round-trip <code>PakWriter</code>.</li><li><strong>Hardened &amp; Freestanding (<code>error.blood</code>):</strong></li><li>Configurable <code>ArchiveLimits</code> (<code>max_input_bytes</code>, <code>max_entries</code>, <code>max_entry_bytes</code>, <code>max_path_bytes</code>, <code>max_preload_bytes</code>, <code>max_archive_md5_entries</code>), checked arithmetic on every offset/length, <code>caps: []</code>, <code>0 unsafe</code>, <code>0 extern service</code>, zero external dependencies — compatible with native LLVM, BIR VM, and freestanding <code>wasm32-unknown-unknown</code> (0 host imports).</li></ul>
+<h2 id="doc-installation">Installation<a class="heading-anchor" href="#doc-installation" aria-label="Link to section">#</a></h2>
+<p>Add <code>vpk_wad</code> to your <code>package.blood</code>:</p>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-1" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-1"><span class="tok-kw">Package</span> {
+    name: <span class="tok-str">&quot;my_app&quot;</span>
+    src: <span class="tok-str">&quot;.&quot;</span>
+    deps: [
+        <span class="tok-kw">Dep</span> { name: <span class="tok-str">&quot;vpk_wad&quot;</span>, git: <span class="tok-str">&quot;https://github.com/Blood-Libs/vpk-wad&quot;</span>, tag: <span class="tok-str">&quot;v0.1.0&quot;</span>, caps: [] }
+    ]
+    caps: []
+}</code></pre></div>
+<h2 id="doc-quick-start">Quick Start<a class="heading-anchor" href="#doc-quick-start" aria-label="Link to section">#</a></h2>
+<h3 id="doc-zero-allocation-vpk-v2-scan-crc-32-verification">Zero-Allocation VPK v2 Scan &amp; CRC-32 Verification<a class="heading-anchor" href="#doc-zero-allocation-vpk-v2-scan-crc-32-verification" aria-label="Link to section">#</a></h3>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-2" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-2"><span class="tok-kw">let</span> view: vpk_wad.VpkView = vpk_wad.VpkView.parse(vpk_bytes)?
+<span class="tok-kw">let</span> it: vpk_wad.VpkEntryIter = view.entries()
+<span class="tok-kw">let</span> path_buf: [<span class="tok-type">u8</span>; <span class="tok-num">256</span>] = [<span class="tok-num">0u8</span>; <span class="tok-num">256</span>]
+
+<span class="tok-kw">loop</span> {
+    <span class="tok-kw">let</span> .Some(entry) = it.next(vpk_bytes)? <span class="tok-kw">else</span> { <span class="tok-kw">break</span> }
+    <span class="tok-kw">let</span> path_len: <span class="tok-type">u64</span> = entry.write_path_into(vpk_bytes, <span class="tok-kw">mut</span> path_buf)?
+    <span class="tok-kw">if</span> entry.is_embedded() {
+        entry.verify_crc32_embedded(vpk_bytes)?
+        <span class="tok-kw">let</span> preload: [<span class="tok-type">u8</span>] = entry.preload_slice(vpk_bytes)
+        <span class="tok-kw">let</span> body: [<span class="tok-type">u8</span>] = entry.embedded_slice(vpk_bytes)?
+        <span class="tok-kw">let</span> _ = (path_len, preload.len(), body.len())
+    }
+}</code></pre></div>
+<h3 id="doc-writing-a-canonical-vpk-v2-archive">Writing a Canonical VPK v2 Archive<a class="heading-anchor" href="#doc-writing-a-canonical-vpk-v2-archive" aria-label="Link to section">#</a></h3>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-3" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-3"><span class="tok-kw">let</span> w: vpk_wad.VpkWriter = vpk_wad.VpkWriter.v2()
+w.add_file_with_preload(<span class="tok-str">&quot;materials/brick/wall01.vmt&quot;</span>, vmt_bytes, <span class="tok-num">16u16</span>)?
+w.add_file(<span class="tok-str">&quot;scripts/init.lua&quot;</span>, lua_bytes)?
+<span class="tok-kw">let</span> archive_bytes: <span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt; = w.finish()?</code></pre></div>
+<h3 id="doc-doom-wad-quake-pak-round-trip">Doom WAD &amp; Quake PAK Round-Trip<a class="heading-anchor" href="#doc-doom-wad-quake-pak-round-trip" aria-label="Link to section">#</a></h3>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-4" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-4"><span class="tok-com">// Doom IWAD / PWAD</span>
+<span class="tok-kw">let</span> ww: vpk_wad.WadWriter = vpk_wad.WadWriter.iwad()
+ww.add_marker(<span class="tok-str">&quot;E1M1&quot;</span>)?
+ww.add_lump(<span class="tok-str">&quot;THINGS&quot;</span>, things_bytes)?
+<span class="tok-kw">let</span> wad_bytes: <span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt; = ww.finish()?
+<span class="tok-kw">let</span> wv: vpk_wad.WadView = vpk_wad.WadView.parse(wad_bytes.view_of())?
+<span class="tok-kw">let</span> .Some(lump) = wv.find(wad_bytes.view_of(), <span class="tok-str">&quot;things&quot;</span>)? <span class="tok-kw">else</span> { <span class="tok-kw">return</span> }
+<span class="tok-kw">let</span> payload: [<span class="tok-type">u8</span>] = lump.data_slice(wad_bytes.view_of())?
+
+<span class="tok-com">// Quake PAK</span>
+<span class="tok-kw">let</span> pw: vpk_wad.PakWriter = vpk_wad.PakWriter.new()
+pw.add_file(<span class="tok-str">&quot;maps/e1m1.bsp&quot;</span>, bsp_bytes)?
+<span class="tok-kw">let</span> pak_bytes: <span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt; = pw.finish()?
+<span class="tok-kw">let</span> pv: vpk_wad.PakView = vpk_wad.PakView.parse(pak_bytes.view_of())?
+<span class="tok-kw">let</span> .Some(pak_entry) = pv.find(pak_bytes.view_of(), <span class="tok-str">&quot;MAPS/E1M1.BSP&quot;</span>)? <span class="tok-kw">else</span> { <span class="tok-kw">return</span> }
+<span class="tok-kw">let</span> bsp_slice: [<span class="tok-type">u8</span>] = pak_entry.data_slice(pak_bytes.view_of())?</code></pre></div>
+<h2 id="doc-module-overview">Module Overview<a class="heading-anchor" href="#doc-module-overview" aria-label="Link to section">#</a></h2>
+<div class="table-wrap"><table><thead><tr><th>File</th><th>Responsibility</th></tr></thead><tbody><tr><td><code>error.blood</code></td><td><code>ArchiveError</code>, <code>ArchiveLimits</code>, checked arithmetic, LE readers, path safety checks, CRC-32 IEEE helpers</td></tr><tr><td><code>md5.blood</code></td><td>Pure-Blood RFC 1321 MD5 streaming &amp; one-shot digest (for VPK v2 <code>ArchiveMd5</code> / <code>OtherMd5</code>)</td></tr><tr><td><code>vpk.blood</code></td><td><code>VpkHeader</code>, <code>VpkEntry</code> (48 B <code>Copy</code>), <code>VpkEntryIter</code> (zero-alloc), <code>VpkView</code>, <code>VpkArchive</code>, v2 MD5 &amp; signature sections</td></tr><tr><td><code>vpk_writer.blood</code></td><td>Canonical <code>VpkWriter</code> for VPK v1 &amp; v2 (embedded <code>0x7FFF</code>, preload split, external refs, real MD5 footers, signatures)</td></tr><tr><td><code>wad.blood</code></td><td>Doom <code>IWAD</code> / <code>PWAD</code>: <code>WadHeader</code>, <code>WadLump</code>, <code>WadLumpIter</code> (zero-alloc), <code>WadView</code>, <code>WadWriter</code></td></tr><tr><td><code>pak.blood</code></td><td>Quake <code>PACK</code>: <code>PakHeader</code>, <code>PakEntry</code>, <code>PakEntryIter</code> (zero-alloc), <code>PakView</code>, <code>PakWriter</code></td></tr></tbody></table></div>
+<h2 id="doc-parity-vs-upstream-vpk-031-vformats-010">Parity vs Upstream (<code>vpk 0.3.1</code> &amp; <code>vformats 0.1.0</code>)<a class="heading-anchor" href="#doc-parity-vs-upstream-vpk-031-vformats-010" aria-label="Link to section">#</a></h2>
+<div class="table-wrap"><table><thead><tr><th>Feature</th><th><code>vpk 0.3.1</code></th><th><code>vformats 0.1.0</code></th><th><code>vpk_wad 0.1.0</code></th><th>Notes</th></tr></thead><tbody><tr><td>VPK v1 &amp; v2 Header + 3-Level Tree</td><td>File path only</td><td>In-memory <code>&amp;[u8]</code></td><td>In-memory <code>[u8]</code> (zero-alloc iter)</td><td>Proven <code>@budget(max_heap_allocs: 0)</code></td></tr><tr><td>Preload + Embedded <code>0x7FFF</code> Extraction</td><td>Via <code>std::fs::File</code></td><td>Borrowed slices</td><td>Zero-copy slices + <code>_into</code></td><td>External <code>pak01_NNN.vpk</code> also supported</td></tr><tr><td>IEEE CRC-32 Verification</td><td>No</td><td>Helper exposed</td><td>Built-in (<code>std.hash.crc32</code>)</td><td>PCLMULQDQ on native, 4-way slice on WASM32</td></tr><tr><td>VPK v2 <code>ArchiveMd5</code>, <code>OtherMd5</code>, <code>Signature</code></td><td><code>OtherMd5</code> only</td><td>Skipped</td><td>Full parse + MD5 verification</td><td>Genuine RFC 1321 MD5 check &amp; generation</td></tr><tr><td>VPK v1 &amp; v2 Writer</td><td>No</td><td>No</td><td>Yes (<code>VpkWriter</code>)</td><td>Canonical sorted tree + CRC-32 + MD5</td></tr><tr><td>Doom WAD (<code>IWAD</code> / <code>PWAD</code>) Reader + Writer</td><td>No</td><td>No</td><td>Yes (<code>wad.blood</code>)</td><td>Zero-alloc <code>WadLumpIter</code> + case-insensitive lookup</td></tr><tr><td>Quake PAK (<code>PACK</code>) Reader + Writer</td><td>No</td><td>No</td><td>Yes (<code>pak.blood</code>)</td><td>Zero-alloc <code>PakEntryIter</code> + path hardening</td></tr><tr><td>Freestanding <code>wasm32-unknown-unknown</code></td><td>No (<code>File</code> + <code>ahash</code>)</td><td>Yes</td><td>Yes (0 host imports)</td><td><code>caps: []</code>, <code>0 unsafe</code>, 0 external deps</td></tr></tbody></table></div>
+<h2 id="doc-known-limitations">Known Limitations<a class="heading-anchor" href="#doc-known-limitations" aria-label="Link to section">#</a></h2>
+<ul><li>RSA cryptographic verification of VPK v2 <code>SignatureSection</code> public keys is outside scope (the raw public key and signature byte slices are exposed zero-copy for external verification).</li><li>Multi-part sibling archive I/O is intentionally sans-IO: callers supply the numbered sibling buffer (<code>pak01_NNN.vpk</code>) to <code>VpkEntry.read_with_external_into</code>, keeping <code>caps: []</code> and freestanding <code>wasm32</code> compatibility.</li><li>Respawn Titanfall VPK (LZHAM-compressed) is not implemented.</li></ul>
+<h2 id="doc-benchmarks-blood-v0026-pkg-v010-vs-rust-1101">Benchmarks (Blood <code>v0.0.26</code> / pkg <code>v0.1.0</code> vs Rust <code>1.101</code>)<a class="heading-anchor" href="#doc-benchmarks-blood-v0026-pkg-v010-vs-rust-1101" aria-label="Link to section">#</a></h2>
+<p>Measured on Linux x86_64 (AMD Ryzen 9 9950X3D, Ubuntu 24.04 Docker, Clang 18.1.3, LLD/<code>wasm-ld</code> 18.1.3, <code>rustc 1.101.0</code>, Node.js v22.24.0 V8, <code>wasm-opt</code> 108, <code>gzip -9 -n</code>) against <code>vformats</code> 0.1.0 + <code>crc32fast</code> 1.5 using identical fixtures, identical FNV-1a 64-bit output checksums (<code>4128093850341821938</code>), ABBA interleaving, and <code>5×</code> liveness gates. Full harness and all 228 libraries: <a href="../benchmarks/"><code>Blood-Libs/benchmarks</code></a>.</p>
+<p><strong>Workload:</strong> 225-vpk-wad Benchmark Workload (Valve VPK v2 Tree Walk + Preload/Embedded Extraction + IEEE CRC-32)</p>
+<div class="table-wrap"><table><thead><tr><th>Metric</th><th class="num">Blood <code>v0.0.26</code> (<code>0 unsafe</code>)</th><th class="num">Rust <code>1.101</code> (<code>lto=fat</code>)</th><th>Comparison</th></tr></thead><tbody><tr><td><strong>Native x86_64 speed</strong> (median, 15 ABBA)</td><td class="num">0.199 ms/call</td><td class="num">0.197 ms/call</td><td>Rust 1.01× faster</td></tr><tr><td><strong>Native Peak RSS</strong> (<code>/usr/bin/time -v</code>)</td><td class="num">2108 KiB</td><td class="num">2168 KiB</td><td>-3%</td></tr><tr><td><strong>Native ELF binary</strong> (stripped release)</td><td class="num">159.5 KiB</td><td class="num">334.9 KiB</td><td>-52%</td></tr><tr><td><strong>Release build time</strong> (cold)</td><td class="num">2.2s</td><td class="num">3.6s</td><td>1.6× faster Blood build</td></tr><tr><td><strong>WASM32 speed</strong> (Node V8, 0 host imports)</td><td class="num">0.254 ms/call</td><td class="num">0.264 ms/call</td><td><strong>Blood 1.04× faster</strong></td></tr><tr><td><strong>WASM32 <code>speed</code> size</strong> (raw / <code>gzip -9 -n</code>)</td><td class="num">36.8 KiB / <strong>27.5 KiB</strong></td><td class="num">50.2 KiB / 30.3 KiB</td><td>-9% gzip</td></tr><tr><td><strong>WASM32 <code>size + wasm-opt -Oz</code></strong> (raw / gz)</td><td class="num">36.9 KiB / <strong>28.5 KiB</strong></td><td class="num">44.4 KiB / 30.5 KiB</td><td>-7% gzip</td></tr><tr><td><strong>Native LLVM test suite</strong> (<code>--engine native</code>)</td><td class="num"><code>ok listed=0 picked=32 executed=32 passed=32 failed=0 skipped=0 refused=0</code> (0.93s)</td><td class="num">—</td><td>0 failed, 0 refused</td></tr></tbody></table></div>
+<blockquote><p><strong>Honest note:</strong> Rust leads <strong>1.01×</strong> natively (<code>0.199 ms</code> vs <code>0.197 ms</code>) and <strong>Blood is 1.04× faster in WASM32</strong> (-7% <code>Oz</code> gz), with <code>0 unsafe</code>, <code>caps: []</code>, -52% native ELF, and -3% Peak RSS.</p></blockquote>
+<h2 id="doc-license-credits">License &amp; Credits<a class="heading-anchor" href="#doc-license-credits" aria-label="Link to section">#</a></h2>
+<p>Licensed under the <strong>MIT License</strong> (see <a href="https://github.com/Blood-Libs/vpk-wad/blob/main/LICENSE" rel="noopener"><code>LICENSE</code></a> and <a href="https://github.com/Blood-Libs/vpk-wad/blob/main/NOTICE.md" rel="noopener"><code>NOTICE.md</code></a>). Inspired by <code>roman901/vpk-rs</code> (<code>vpk</code>, MIT) and <code>charles-mills/vformats</code> (<code>vformats</code>, MIT OR Apache-2.0), plus the Valve VPK, id Tech Doom WAD, and Quake PAK specifications.</p></div>
+      </section>
+
+      
+    <section class="section" id="api">
+      <h2>API &amp; Modules</h2>
+      <p class="section-lead">9 Blood files, 4,416 LOC, 16 public functions, and 56 public types/constants extracted directly from <span class="mono">main</span>.</p>
+      
+      <div class="toolbar">
+        <div class="field field-search">
+          <label for="mod-search">Filter modules and symbols</label>
+          <input id="mod-search" class="input" type="search" placeholder="Search file path, pub fn, struct, enum..." autocomplete="off">
+        </div>
+      </div>
+      <div class="results-bar">
+        <span id="mod-count">Showing 8 of 8 files</span>
+      </div>
+      <div class="module-list" id="mod-list">
+        <details class="module-row" data-search="error.blood pub fn checked_add_u64(a: u64, b: u64) -&gt; u64 fails pub fn checked_mul_u64(a: u64, b: u64) -&gt; u64 fails pub fn read_u16_le(data: [u8], off: u64) -&gt; u16 fails pub fn read_u32_le(data: [u8], off: u64) -&gt; u32 fails pub fn check_range(off: u64, len: u64, limit_end: u64) -&gt; u64 fails pub fn crc32_ieee(data: [u8]) -&gt; u32 pub fn crc32_ieee_update(crc: u32, data: [u8]) -&gt; u32 pub fn crc32_ieee_two(head: [u8], tail: [u8]) -&gt; u32 pub fn copy_into_slice(mut dst: [u8], dst_off: u64, src: [u8]) pub fn ascii_lower(b: u8) -&gt; u8 pub fn bytes_eq_ignore_ascii_case(a: [u8], b: [u8]) -&gt; bool pub fn is_unsafe_path_bytes(path: [u8]) -&gt; bool pub fn is_unsafe_vpk_triple(dir: [u8], name: [u8], ext: [u8]) -&gt; bool pub const default_max_input_bytes pub const default_max_entries pub const default_max_entry_bytes pub const default_max_path_bytes pub const default_max_preload_bytes pub const default_max_archive_md5_entries pub const section_tree pub const section_file_data pub const section_archive_md5 pub const section_other_md5 pub const section_signature pub const section_directory pub enum archiveerror pub struct archivelimits"><summary><span class="mod-file">error.blood</span><span class="mod-meta mod-hide-sm">396 LOC</span><span class="mod-meta mod-hide-sm">14 types</span><span class="mod-meta">13 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> DEFAULT_MAX_INPUT_BYTES</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> DEFAULT_MAX_ENTRIES</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> DEFAULT_MAX_ENTRY_BYTES</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> DEFAULT_MAX_PATH_BYTES</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> DEFAULT_MAX_PRELOAD_BYTES</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> DEFAULT_MAX_ARCHIVE_MD5_ENTRIES</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> SECTION_TREE</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> SECTION_FILE_DATA</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> SECTION_ARCHIVE_MD5</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> SECTION_OTHER_MD5</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> SECTION_SIGNATURE</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> SECTION_DIRECTORY</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> ArchiveError</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> ArchiveLimits</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> checked_add_u64(a: <span class="tok-type">u64</span>, b: <span class="tok-type">u64</span>) -&gt; <span class="tok-type">u64</span> <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> checked_mul_u64(a: <span class="tok-type">u64</span>, b: <span class="tok-type">u64</span>) -&gt; <span class="tok-type">u64</span> <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> read_u16_le(data: [<span class="tok-type">u8</span>], off: <span class="tok-type">u64</span>) -&gt; <span class="tok-type">u16</span> <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> read_u32_le(data: [<span class="tok-type">u8</span>], off: <span class="tok-type">u64</span>) -&gt; <span class="tok-type">u32</span> <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> check_range(off: <span class="tok-type">u64</span>, len: <span class="tok-type">u64</span>, limit_end: <span class="tok-type">u64</span>) -&gt; <span class="tok-type">u64</span> <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> crc32_ieee(data: [<span class="tok-type">u8</span>]) -&gt; <span class="tok-type">u32</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> crc32_ieee_update(crc: <span class="tok-type">u32</span>, data: [<span class="tok-type">u8</span>]) -&gt; <span class="tok-type">u32</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> crc32_ieee_two(head: [<span class="tok-type">u8</span>], tail: [<span class="tok-type">u8</span>]) -&gt; <span class="tok-type">u32</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> copy_into_slice(<span class="tok-kw">mut</span> dst: [<span class="tok-type">u8</span>], dst_off: <span class="tok-type">u64</span>, src: [<span class="tok-type">u8</span>])</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> ascii_lower(b: <span class="tok-type">u8</span>) -&gt; <span class="tok-type">u8</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> bytes_eq_ignore_ascii_case(a: [<span class="tok-type">u8</span>], b: [<span class="tok-type">u8</span>]) -&gt; <span class="tok-type">bool</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> is_unsafe_path_bytes(path: [<span class="tok-type">u8</span>]) -&gt; <span class="tok-type">bool</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> is_unsafe_vpk_triple(dir: [<span class="tok-type">u8</span>], name: [<span class="tok-type">u8</span>], ext: [<span class="tok-type">u8</span>]) -&gt; <span class="tok-type">bool</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/vpk-wad/blob/main/error.blood" rel="noopener">View error.blood on GitHub</a></p></div></details><details class="module-row" data-search="md5.blood pub fn md5(data: [u8]) -&gt; [u8; 16] pub fn md5_eq(a: [u8; 16], b: [u8; 16]) -&gt; bool pub struct md5"><summary><span class="mod-file">md5.blood</span><span class="mod-meta mod-hide-sm">208 LOC</span><span class="mod-meta mod-hide-sm">1 types</span><span class="mod-meta">2 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Md5</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> md5(data: [<span class="tok-type">u8</span>]) -&gt; [<span class="tok-type">u8</span>; <span class="tok-num">16</span>]</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> md5_eq(a: [<span class="tok-type">u8</span>; <span class="tok-num">16</span>], b: [<span class="tok-type">u8</span>; <span class="tok-num">16</span>]) -&gt; <span class="tok-type">bool</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/vpk-wad/blob/main/md5.blood" rel="noopener">View md5.blood on GitHub</a></p></div></details><details class="module-row" data-search="pak.blood  pub const pak_magic pub const pak_header_size pub const pak_dir_entry_size pub const pak_max_name_len pub struct pakheader pub struct pakentry pub struct pakentryiter pub struct pakview pub struct pakwriter"><summary><span class="mod-file">pak.blood</span><span class="mod-meta mod-hide-sm">392 LOC</span><span class="mod-meta mod-hide-sm">9 types</span><span class="mod-meta">0 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> PAK_MAGIC</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> PAK_HEADER_SIZE</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> PAK_DIR_ENTRY_SIZE</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> PAK_MAX_NAME_LEN</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> PakHeader</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> PakEntry</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> PakEntryIter</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> PakView</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> PakWriter</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/vpk-wad/blob/main/pak.blood" rel="noopener">View pak.blood on GitHub</a></p></div></details><details class="module-row" data-search="vpk.blood pub fn sibling_archive_name(dir_file_name: str, archive_index: u16) -&gt; option&lt;str&gt; pub const vpk_magic pub const vpk_v1_header_size pub const vpk_v2_header_size pub const vpk_dir_archive_index pub const vpk_entry_terminator pub const vpk_entry_record_size pub const vpk_archive_md5_entry_size pub const vpk_other_md5_size pub struct vpkheader pub struct vpkarchivemd5entry pub struct vpkarchivemd5iter pub struct vpkothermd5 pub struct vpksignaturesection pub struct vpkverification pub struct vpkentry pub struct vpkentryiter pub struct vpkview pub struct vpkindexedentry pub struct vpkarchive"><summary><span class="mod-file">vpk.blood</span><span class="mod-meta mod-hide-sm">1214 LOC</span><span class="mod-meta mod-hide-sm">19 types</span><span class="mod-meta">1 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> VPK_MAGIC</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> VPK_V1_HEADER_SIZE</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> VPK_V2_HEADER_SIZE</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> VPK_DIR_ARCHIVE_INDEX</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> VPK_ENTRY_TERMINATOR</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> VPK_ENTRY_RECORD_SIZE</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> VPK_ARCHIVE_MD5_ENTRY_SIZE</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> VPK_OTHER_MD5_SIZE</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> VpkHeader</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> VpkArchiveMd5Entry</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> VpkArchiveMd5Iter</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> VpkOtherMd5</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> VpkSignatureSection</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> VpkVerification</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> VpkEntry</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> VpkEntryIter</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> VpkView</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> VpkIndexedEntry</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> VpkArchive</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> sibling_archive_name(dir_file_name: <span class="tok-type">str</span>, archive_index: <span class="tok-type">u16</span>) -&gt; <span class="tok-type">Option</span>&lt;<span class="tok-type">str</span>&gt;</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/vpk-wad/blob/main/vpk.blood" rel="noopener">View vpk.blood on GitHub</a></p></div></details><details class="module-row" data-search="vpk_writer.blood  pub enum vpkversion pub struct vpkwriter"><summary><span class="mod-file">vpk_writer.blood</span><span class="mod-meta mod-hide-sm">394 LOC</span><span class="mod-meta mod-hide-sm">2 types</span><span class="mod-meta">0 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> VpkVersion</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> VpkWriter</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/vpk-wad/blob/main/vpk_writer.blood" rel="noopener">View vpk_writer.blood on GitHub</a></p></div></details><details class="module-row" data-search="wad.blood  pub const wad_magic_iwad pub const wad_magic_pwad pub const wad_header_size pub const wad_dir_entry_size pub const wad_max_name_len pub enum wadkind pub struct wadheader pub struct wadlump pub struct wadlumpiter pub struct wadview pub struct wadwriter"><summary><span class="mod-file">wad.blood</span><span class="mod-meta mod-hide-sm">421 LOC</span><span class="mod-meta mod-hide-sm">11 types</span><span class="mod-meta">0 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> WAD_MAGIC_IWAD</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> WAD_MAGIC_PWAD</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> WAD_HEADER_SIZE</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> WAD_DIR_ENTRY_SIZE</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> WAD_MAX_NAME_LEN</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> WadKind</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> WadHeader</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> WadLump</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> WadLumpIter</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> WadView</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> WadWriter</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/vpk-wad/blob/main/wad.blood" rel="noopener">View wad.blood on GitHub</a></p></div></details><details class="module-row" data-search="property_tests.blood test suite"><summary><span class="mod-file">property_tests.blood</span><span class="mod-meta mod-hide-sm">494 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/vpk-wad/blob/main/property_tests.blood" rel="noopener">View property_tests.blood on GitHub</a></p></div></details><details class="module-row" data-search="vpk_wad_tests.blood test suite"><summary><span class="mod-file">vpk_wad_tests.blood</span><span class="mod-meta mod-hide-sm">897 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/vpk-wad/blob/main/vpk_wad_tests.blood" rel="noopener">View vpk_wad_tests.blood on GitHub</a></p></div></details>
+      </div>
+    </section>
+
+      
+        <section class="section" id="changelog">
+          <h2>Changelog</h2>
+          <div class="prose"><h2 id="chg-v010-initial-release">v0.1.0 — Initial Release<a class="heading-anchor" href="#chg-v010-initial-release" aria-label="Link to section">#</a></h2>
+<ul><li>Implemented pure-Blood (<code>caps: []</code>, <code>0 unsafe</code>, zero external dependencies) game asset archive codec (<code>vpk_wad</code>) covering Valve VPK v1 &amp; v2, id Tech Doom WAD (<code>IWAD</code>/<code>PWAD</code>), and Quake PAK (<code>PACK</code>).</li><li>Added Valve VPK v1 &amp; v2 parser (<code>vpk.blood</code>): 12B/28B headers, zero-allocation 3-level tree iterator <code>VpkEntryIter</code> (<code>@derive(Copy)</code>), <code>&quot; &quot;</code> root/extensionless handling, <code>0xFFFF</code> terminator and path-traversal validation, zero-copy inline preload + <code>0x7FFF</code> embedded slices, IEEE CRC-32 verification via <code>std.hash.crc32</code>, VPK v2 <code>VpkArchiveMd5Iter</code>, <code>VpkOtherMd5</code>, <code>VpkSignatureSection</code>, <code>VpkView.verify_v2_md5</code>, and deterministic binary-search <code>VpkArchive</code>.</li><li>Added pure-Blood RFC 1321 MD5 (<code>md5.blood</code>) for VPK v2 <code>ArchiveMd5</code> and <code>OtherMd5</code> integrity verification and generation.</li><li>Added canonical Valve VPK v1 &amp; v2 writer (<code>vpk_writer.blood</code>) supporting embedded <code>0x7FFF</code> payloads, inline preload splits, external numbered archive entries, real MD5 footers, and optional signature sections.</li><li>Added id Tech Doom WAD (<code>wad.blood</code>) zero-allocation parser (<code>WadView</code>, <code>WadLumpIter</code>), case-insensitive lookup (<code>find</code>, <code>find_from</code>, <code>count_named</code>), marker support, and canonical <code>WadWriter</code> (<code>IWAD</code> / <code>PWAD</code>).</li><li>Added Quake PAK (<code>pak.blood</code>) zero-allocation parser (<code>PakView</code>, <code>PakEntryIter</code>), path-traversal hardening, exact &amp; case-insensitive lookup, and canonical <code>PakWriter</code>.</li><li>Verified with 32 BIR VM tests (<code>failed=0, refused=0</code>), <code>@budget(max_heap_allocs: 0)</code> proofs across <code>VpkEntryIter</code>, <code>WadLumpIter</code>, and <code>PakEntryIter</code>, <code>std.Tape</code> property tests, zero-trap fuzzing, and <code>0 lint findings</code>.</li></ul></div>
+        </section>
+
+      <section class="section" id="related">
+        <h2>Related Packages</h2>
+        <p class="section-lead">Category: Compression &amp; Archives. Topics: archive, blood, blood-lang, doom, gamedev, pak, quake, valve, vpk, wad.</p>
+        <div class="related-grid"><a class="pkg-card" href="../cab-archive/"><div class="pkg-card-top"><span class="pkg-name">cab-archive</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Microsoft Cabinet (.cab) MS-CAB v1.3 codec with CSUMCompute checksum, pure-Blood RFC 1951 MSZIP DEFLATE/INFLATE 32 KiB sliding-window &amp; CabinetWriter</p></a><a class="pkg-card" href="../sevenz-archive/"><div class="pkg-card-top"><span class="pkg-name">sevenz-archive</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">7-Zip (.7z) archive container &amp; pure compression pipeline: Copy, Delta, BCJ x86, LZMA1, LZMA2, Deflate, solid folders, EncodedHeader &amp; SevenZWriter</p></a><a class="pkg-card" href="../aseprite/"><div class="pkg-card-top"><span class="pkg-name">aseprite</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Aseprite (.ase/.aseprite) pixel-art sprite &amp; animation binary codec: all chunks, RGBA32/Indexed8/Gray16, all 19 blend modes, pure ZLIB, compositor &amp; AsepriteWriter</p></a><a class="pkg-card" href="../lha-archive/"><div class="pkg-card-top"><span class="pkg-name">lha-archive</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Zero-alloc LHA/LZH archive container &amp; -lh0-/-lh4-/-lh5-/-lh6-/-lh7- codec: Levels 0-3 + Extended Headers, slicing-by-4 CRC-16, canonical Huffman/LZSS &amp; LhaWriter</p></a><a class="pkg-card" href="../ar-cpio-archive/"><div class="pkg-card-top"><span class="pkg-name">ar-cpio-archive</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Zero-alloc Unix ar (Common/.deb, GNU SVR4 //, BSD #1/&lt;len&gt;, symbol tables) &amp; Linux initramfs cpio (SVR4 Newc 070701, CRC 070702, ODC 070707) codecs</p></a><a class="pkg-card" href="../dot-vox/"><div class="pkg-card-top"><span class="pkg-name">dot-vox</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Zero-alloc MagicaVoxel .vox (v150/v200) 3D voxel codec: all 15 chunk types, 48 rotation matrices, scene graph, palette/materials &amp; VoxWriter</p></a></div>
+        <nav class="pager" aria-label="Adjacent packages"><a href="../diameter-wire/"><span class="pager-dir">Previous package</span><span class="pager-name">diameter-wire</span></a><a class="next" href="../java-properties/"><span class="pager-dir">Next package</span><span class="pager-name">java-properties</span></a></nav>
+      </section>
+    </div>
+    
+  </main>
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>Blood-Libs</strong>: pure Blood (<span class="mono">caps: []</span>, 0 unsafe, freestanding <span class="mono">wasm32-unknown-unknown</span>) libraries.
+        <br>Updated 2027-01-01. Package license: MIT.
+      </div>
+      <div class="footer-links">
+        <a href="../">Catalog</a>
+        <a href="../benchmarks/" >Benchmarks</a>
+        <a href="./llms.txt">llms.txt</a>
+        <a href="https://github.com/Blood-Libs" rel="noopener">GitHub Org</a>
+      </div>
+    </div>
+  </footer>
+  <script src="./app.js" defer></script>
+</body>
+</html>
